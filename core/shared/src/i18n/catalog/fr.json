@@ -869,5 +869,12 @@
  "ios.filter.all": "Tout",
  "ios.filter.homework": "Devoirs",
  "ios.filter.exams": "Contrôles",
- "ios.filter.events": "Rendez-vous"
+ "ios.filter.events": "Rendez-vous",
+ "guest.welcome": "Salut ! Je suis Stella. Tu me testes en invité : écris comme à un ami : « Dentiste vendredi 15h », « Rappelle-moi d'appeler maman à 18h », « Planifie ma semaine ». Tout est supprimé après 24 heures.",
+ "guest.welcome.students": "Salut ! Je suis Stella for Students. Tu me testes en invité : parle-moi d'un contrôle (« Contrôle de maths jeudi prochain »), de devoirs (« Histoire p. 45 n° 3 mercredi ») ou demande « Interroge-moi en bio ». Tout est supprimé après 24 heures.",
+ "guest.banner": "Tu testes Stella en invité · encore {count} messages",
+ "guest.cta": "Obtenir Stella",
+ "guest.blocked": "Pour ça, il te faut ton propre compte. En invité, tu peux discuter, planifier et créer des rappels.",
+ "guest.limit": "C'était ton dernier message d'invité. Obtiens Stella pour continuer – ton propre compte est gratuit.",
+ "guest.unavailable": "L'accès invité est saturé pour le moment. Réessaie plus tard."
 }

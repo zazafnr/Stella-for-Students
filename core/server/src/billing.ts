@@ -6,6 +6,7 @@
 //   Bezahlen  Stripe Checkout (Abo, EUR, Stripe Tax), Kundenportal, Webhook mit Signatur und Idempotenz (Ereignis-Id).
 //   Geschenke Der Owner kann Abos schenken (provider 'gift', mit Ablaufdatum). Bestehende Konten haben per Migration Max ohne Ablauf.
 
+import { guestConfig, isGuest } from './guest.ts';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { EDITIONS, effectivePlan, isPlanId, PLAN_IDS, todayIn, yearlyPriceCents, type Edition, type Plan, type PlanId, type PlanLimits, type PlanOverrides } from '@stella/shared';
@@ -117,6 +118,11 @@ export function quotaFor(user: User, kind: QuotaKind, opts: { homework?: boolean
   const planId = currentPlanId(user);
   const limits = planFor(planId, user.edition).limits;
   const used = usedCount(user, kind);
+  if (isGuest(user)) {
+    // Gäste: wenige Chat-Nachrichten, keine Profi-Aufgaben, keine Lernkarten-/Mitschrift-Kontingente
+    const limit = kind === 'ai_message' ? guestConfig().messages : 0;
+    return used < limit ? { ok: true, used, limit, plan: planId } : { ok: false, used, limit, plan: planId, reason: 'limit' };
+  }
   const limit = kind === 'ai_message' ? limits.aiMessagesPerDay : kind === 'pro_task' ? limits.proTasksPerMonth : kind === 'flashcards' ? limits.flashcardsPerMonth : limits.notesPerMonth;
   if (kind === 'pro_task' && limits.proTasksHomeworkOnly && !opts.homework) return { ok: false, used, limit, plan: planId, reason: 'homework_only' };
   return used < limit ? { ok: true, used, limit, plan: planId } : { ok: false, used, limit, plan: planId, reason: 'limit' };

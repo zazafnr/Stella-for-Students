@@ -869,5 +869,12 @@
  "ios.filter.all": "All",
  "ios.filter.homework": "Homework",
  "ios.filter.exams": "Tests",
- "ios.filter.events": "Events"
+ "ios.filter.events": "Events",
+ "guest.welcome": "Hi! I'm Stella. You're trying me as a guest, so just write like you would to a friend: “Dentist Friday 3pm”, “Remind me to call mum at 6”, “Plan my week”. Everything here is deleted after 24 hours.",
+ "guest.welcome.students": "Hi! I'm Stella for Students. You're trying me as a guest: tell me about a test (“Maths test next Thursday”), homework (“History p. 45 no. 3 Wednesday”) or ask “Quiz me on biology”. Everything here is deleted after 24 hours.",
+ "guest.banner": "You're trying Stella as a guest · {count} messages left",
+ "guest.cta": "Get Stella",
+ "guest.blocked": "That needs your own account. As a guest you can chat, plan and set reminders.",
+ "guest.limit": "That was your last guest message. Get Stella to keep going — your own account is free.",
+ "guest.unavailable": "Guest access is busy right now. Please try again later."
 }

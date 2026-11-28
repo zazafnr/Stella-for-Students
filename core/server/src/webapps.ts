@@ -11,8 +11,14 @@ import { requestEdition } from './editions/registry.ts';
 export interface WebRoots { life: string; students: string }
 
 /** Service Worker & HTML immer frisch, gehashte Assets ewig cachen */
-const setCacheHeaders = (res: { setHeader(name: string, value: string): void }, filePath: string) =>
+const setCacheHeaders = (res: { setHeader(name: string, value: string): void }, filePath: string) => {
   res.setHeader('Cache-Control', filePath.includes(`${path.sep}assets${path.sep}`) ? 'public, max-age=31536000, immutable' : 'no-cache');
+  // Einbetten nur durch die eigene Website (Handy in der Traumwelt auf evolsior.com), sonst niemand (Clickjacking)
+  if (filePath.endsWith('.html')) res.setHeader('Content-Security-Policy', `frame-ancestors ${FRAME_ANCESTORS}`);
+};
+
+/** Wer die Web-App einbetten darf: STELLA_FRAME_ANCESTORS (Leerzeichen-getrennt), Standard eigene Adresse + evolsior.com */
+export const FRAME_ANCESTORS = process.env.STELLA_FRAME_ANCESTORS ?? "'self' https://evolsior.com https://www.evolsior.com";
 
 /** Datei unter `root` für einen URL-Pfad – nur innerhalb von `root`, sonst null */
 export function fileFor(root: string, urlPath: string): string | null {

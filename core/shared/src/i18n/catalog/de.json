@@ -869,5 +869,12 @@
  "ios.filter.all": "Alles",
  "ios.filter.homework": "HÜs",
  "ios.filter.exams": "Tests",
- "ios.filter.events": "Termine"
+ "ios.filter.events": "Termine",
+ "guest.welcome": "Hi! Ich bin Stella. Du probierst mich gerade als Gast aus – schreib einfach wie an eine Freundin: „Zahnarzt Freitag 15 Uhr“, „Erinnere mich um 18 Uhr, Mama anzurufen“, „Plan meine Woche“. Alles hier wird nach 24 Stunden gelöscht.",
+ "guest.welcome.students": "Hi! Ich bin Stella for Students. Du probierst mich als Gast aus: Erzähl mir von einer Prüfung („Mathe-Schularbeit nächsten Donnerstag“), einer Hausübung („Geschichte S. 45 Nr. 3 Mittwoch“) oder frag „Frag mich Biologie ab“. Alles hier wird nach 24 Stunden gelöscht.",
+ "guest.banner": "Du probierst Stella als Gast · noch {count} Nachrichten",
+ "guest.cta": "Stella holen",
+ "guest.blocked": "Dafür brauchst du ein eigenes Konto. Als Gast kannst du chatten, planen und Erinnerungen anlegen.",
+ "guest.limit": "Das war deine letzte Gast-Nachricht. Hol dir Stella, um weiterzumachen – dein eigenes Konto ist kostenlos.",
+ "guest.unavailable": "Der Gastzugang ist gerade ausgelastet. Bitte versuch es später nochmal."
 }

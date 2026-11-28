@@ -869,5 +869,12 @@
  "ios.filter.all": "Tutto",
  "ios.filter.homework": "Compiti",
  "ios.filter.exams": "Verifiche",
- "ios.filter.events": "Appuntamenti"
+ "ios.filter.events": "Appuntamenti",
+ "guest.welcome": "Ciao! Sono Stella. Mi stai provando come ospite: scrivi come a un amico: «Dentista venerdì alle 15», «Ricordami di chiamare la mamma alle 18», «Pianifica la mia settimana». Tutto viene cancellato dopo 24 ore.",
+ "guest.welcome.students": "Ciao! Sono Stella for Students. Mi stai provando come ospite: parlami di una verifica («Verifica di matematica giovedì prossimo»), dei compiti («Storia p. 45 n. 3 mercoledì») o chiedi «Interrogami in biologia». Tutto viene cancellato dopo 24 ore.",
+ "guest.banner": "Stai provando Stella come ospite · ancora {count} messaggi",
+ "guest.cta": "Prendi Stella",
+ "guest.blocked": "Per questo serve un tuo account. Come ospite puoi chattare, pianificare e creare promemoria.",
+ "guest.limit": "Era il tuo ultimo messaggio da ospite. Prendi Stella per continuare: il tuo account è gratuito.",
+ "guest.unavailable": "L'accesso ospite è occupato in questo momento. Riprova più tardi."
 }

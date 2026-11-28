@@ -897,5 +897,12 @@
  "ios.filter.all": "Wszystko",
  "ios.filter.homework": "Zadania",
  "ios.filter.exams": "Sprawdziany",
- "ios.filter.events": "Terminy"
+ "ios.filter.events": "Terminy",
+ "guest.welcome": "Cześć! Jestem Stella. Testujesz mnie jako gość – pisz jak do znajomego: „Dentysta piątek 15:00”, „Przypomnij mi o 18, żeby zadzwonić do mamy”, „Zaplanuj mój tydzień”. Wszystko zostanie usunięte po 24 godzinach.",
+ "guest.welcome.students": "Cześć! Jestem Stella for Students. Testujesz mnie jako gość: opowiedz o sprawdzianie („Sprawdzian z matmy w przyszły czwartek”), zadaniu („Historia s. 45 nr 3 środa”) albo poproś „Przepytaj mnie z biologii”. Wszystko zostanie usunięte po 24 godzinach.",
+ "guest.banner": "Testujesz Stellę jako gość · zostało {count} wiadomości",
+ "guest.cta": "Pobierz Stellę",
+ "guest.blocked": "Do tego potrzebujesz własnego konta. Jako gość możesz czatować, planować i ustawiać przypomnienia.",
+ "guest.limit": "To była twoja ostatnia wiadomość jako gość. Pobierz Stellę, żeby kontynuować – własne konto jest darmowe.",
+ "guest.unavailable": "Dostęp dla gości jest teraz przeciążony. Spróbuj ponownie później."
 }

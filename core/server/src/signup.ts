@@ -147,7 +147,11 @@ export function deleteAccount(user: User, password: string) {
   const hash = (db.prepare('SELECT password_hash AS h FROM users WHERE id = ?').get(user.id) as { h: string }).h;
   if (!verifyPassword(password, hash)) throw new HttpError(403, 'Das Passwort stimmt nicht.');
   if (user.role === 'owner' && userCount() > 1) throw new HttpError(400, 'Als Owner kannst du dein Konto erst löschen, wenn es keine anderen Konten mehr gibt.');
+  wipeUser(user);
+}
 
+/** Konto samt Daten entfernen (ohne Prüfung) – auch für abgelaufene Gastkonten (guest.ts) */
+export function wipeUser(user: User) {
   const ids = new Set<string>();
   const collect = (json: string) => { for (const a of JSON.parse(json) as { id: string }[]) ids.add(a.id); };
   for (const r of db.prepare('SELECT attachments FROM messages WHERE user_id = ?').all(user.id) as { attachments: string }[]) collect(r.attachments);

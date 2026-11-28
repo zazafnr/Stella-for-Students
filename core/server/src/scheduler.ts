@@ -5,6 +5,7 @@
 
 import { todayIn } from '@stella/shared';
 import { hasSecret } from './auth.ts';
+import { purgeGuests } from './guest.ts';
 import { addMessage, allUserIds, db, getItem, getUser, notifyOnce, now } from './db.ts';
 import { nightlyLearning } from './learning.ts';
 import { maybeSendBriefing } from './briefing.ts';
@@ -85,6 +86,7 @@ async function every(key: string, ms: number, fn: () => Promise<void>) {
 }
 
 async function periodic() {
+  await every('guests', 30 * 60_000, async () => { const n = purgeGuests(); if (n) console.info(`Gäste gelöscht: ${n}`); }).catch((err) => console.warn('Gäste:', err.message));
   await every('mail-bodies', 6 * 3600_000, async () => { purgeMailBodies(); }).catch((err) => console.warn('Mail-Cache:', err.message));
   // Nachrichten: alle 30 Minuten zentral für alle Nutzer
   await every('news-feeds', 30 * 60_000, async () => {

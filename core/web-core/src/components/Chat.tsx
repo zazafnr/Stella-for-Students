@@ -2,7 +2,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { addDays, dayLabel as chatDayLabel, todayIn, type Conversation, type Locale } from '@stella/shared';
 import { useLocale, useT } from '../i18n.ts';
-import { api, compressImage, newConversation, openConversation, retryAudio, sendAudio, sendMessage, useStore } from '../store.ts';
+import { api, compressImage, newConversation, openConversation, refreshMe, retryAudio, sendAudio, sendMessage, useStore } from '../store.ts';
 import { MAX_SECONDS, recordingSupported, startRecording, type Recording } from '../audio.ts';
 import { AudioPlayer, VoiceLine, AuthImage, Lightbox, Rich } from './Rich.tsx';
 import { ItemStatus } from './ItemStatus.tsx';
@@ -55,6 +55,25 @@ function dayLabel(iso: string, locale: Locale, t: (k: string) => string) {
   if (d.toDateString() === today.toDateString()) return t('nav.today');
   if (d.toDateString() === yesterday.toDateString()) return t('chat.yesterday');
   return d.toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long' });
+}
+
+/** Hinweis für Gastkonten (Traumwelt): wie viele Nachrichten noch gehen, Link zu Stella */
+function GuestBanner() {
+  const t = useT();
+  const me = useStore((s) => s.me);
+  const count = useStore((s) => s.messages.length);
+  const isGuest = !!me?.guest;
+  // nach jeder Nachricht den Zähler auffrischen
+  useEffect(() => { if (isGuest) void refreshMe().catch(() => {}); }, [count, isGuest]);
+  if (!me?.guest) return null;
+  const left = Math.max(0, me.guest.left);
+  const url = `https://evolsior.com/${me.edition === 'students' ? 'stella-students' : 'stella'}#plans`;
+  return (
+    <div role="status" style={{ display: 'flex', gap: 10, alignItems: 'center', justifyContent: 'space-between', padding: '8px 14px', fontSize: 13, background: 'color-mix(in srgb, var(--blue) 14%, transparent)', borderBottom: '1px solid color-mix(in srgb, var(--blue) 25%, transparent)' }}>
+      <span>{left > 0 ? t('guest.banner', { count: left }) : t('guest.limit')}</span>
+      <a href={url} target="_blank" rel="noopener" style={{ fontWeight: 600, whiteSpace: 'nowrap' }}>{t('guest.cta')} →</a>
+    </div>
+  );
 }
 
 export function Chat() {
@@ -172,6 +191,7 @@ export function Chat() {
       <aside className="chat-history" aria-label={t('chat.chats')}><ChatHistory onNew={() => void startNew()} /></aside>
       <div className={showWeather ? 'chat has-weather' : 'chat'} data-scene={scene} data-mood={chatMood(weather, showWeather)}>
         {showWeather && <WeatherBackground />}
+        <GuestBanner />
         <header className="chat-head">
           <span className="avatar-star"><StarMark size={19} /></span>
           <div style={{ display: 'flex', flexDirection: 'column' }}>

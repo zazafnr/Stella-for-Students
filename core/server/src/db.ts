@@ -580,6 +580,14 @@ const MIGRATIONS: string[] = [
   );`,
   // News: Bildpunkt, nach dem die Karte das Bild zuschneidet ("x,y", je 0–1; von der KI bei der Tagesausgabe bestimmt)
   `ALTER TABLE news_prepared ADD COLUMN focus TEXT;`,
+  // Gast-Modus (Traumwelt auf evolsior.com): Kurzzeit-Konten mit Ablauf, Zähler je (gehashter) IP und Tag
+  `ALTER TABLE users ADD COLUMN guest_until TEXT;
+   CREATE TABLE guest_starts (
+    ip_hash TEXT NOT NULL,
+    day TEXT NOT NULL,
+    count INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (ip_hash, day)
+  );`,
 ];
 
 function migrate() {
@@ -678,8 +686,9 @@ const toUser = (r: UserRow): User => ({
   edition: isEdition(r.edition) ? r.edition : 'life',
 });
 
+/** alle echten Konten (ohne Gäste – die bekommen keine Hintergrund-Aufgaben wie Briefing, News-Frage, Mail-Abgleich) */
 export function allUserIds(): string[] {
-  return (db.prepare('SELECT id FROM users').all() as { id: string }[]).map((r) => r.id);
+  return (db.prepare('SELECT id FROM users WHERE guest_until IS NULL').all() as { id: string }[]).map((r) => r.id);
 }
 
 export function getUser(id: string): User | null {

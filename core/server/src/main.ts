@@ -10,7 +10,7 @@ import { loadEditions } from './editions/load.ts';
 import { registerWebApps } from './webapps.ts';
 import { editionUrl } from './editions/access.ts';
 import { registerUndoRoutes } from './email/undo.ts';
-import { currentPlanId, maxMailboxes, registerBillingRoutes, registerBillingWebhook } from './billing.ts';
+import { currentPlanId, maxMailboxes, registerBillingRoutes, registerBillingWebhook, usedCount } from './billing.ts';
 import { tr } from './locale.ts';
 import { registerLoginApi, registerLoginRoutes, registerPasswordRoute, setPublicUser } from './loginlink.ts';
 import { config } from './config.ts';
@@ -54,6 +54,7 @@ import { registerListRoutes } from './lists.ts';
 import { registerPlaceRoutes } from './places.ts';
 import { registerQuickRoutes } from './quick.ts';
 import { registerProfileRoutes, registerSignupRoutes, registrationMode } from './signup.ts';
+import { guestConfig, guestGuard, guestUntil, registerGuestRoutes } from './guest.ts';
 import { registerAudioRoutes } from './audio.ts';
 import { currentConversation, listConversations, registerConversationRoutes } from './conversations.ts';
 import { addMemory, cleanSchedule, deleteMemory, isCategory, listMemories, MEMORY_CATEGORIES, updateMemory } from './memory.ts';
@@ -85,6 +86,8 @@ function publicUser(user: User) {
   return {
     id: user.id, name: user.name, email: user.email, timeZone: user.timeZone, settings: visibleSettings(user.settings), role: user.role, edition: user.edition, editionUrl: editionUrl(user.edition),
     /** Serverweite Funktions-Schalter für die Oberflächen (z. B. Einführung ohne „Ausgaben“) */
+    /** Gastkonto (Traumwelt auf evolsior.com): läuft ab, wenige Nachrichten */
+    guest: (() => { const until = guestUntil(user); if (!until) return null; const m = guestConfig().messages; return { until, messages: m, left: m - usedCount(user, 'ai_message') }; })(),
     flags: { finance: config.features.finance, freenotesUrl: config.freenotesUrl || null, telegram: telegramConfigured(), studentsUrl: config.studentsUrl },
     ingestUrl: `${config.publicUrl}/api/ingest/${user.ingestToken}`,
     integrations: {
@@ -112,10 +115,11 @@ if (demoBilder && existsSync(demoBilder)) {
 }
 
 app.get('/api/status', async () => ({
-  ok: true, hasUsers: userCount() > 0, registration: registrationMode(), registrationOpen: userCount() === 0 || registrationMode() !== 'closed',
+  ok: true, guest: guestConfig().enabled, hasUsers: userCount() > 0, registration: registrationMode(), registrationOpen: userCount() === 0 || registrationMode() !== 'closed',
 }));
 
 registerSignupRoutes(app, publicUser);
+registerGuestRoutes(app, publicUser);
 registerInboundRoute(app);
 registerUndoRoutes(app);
 registerBillingWebhook(app);
@@ -232,6 +236,7 @@ app.register(async (ingest) => {
 
 app.register(async (api) => {
   api.addHook('preHandler', requireUser);
+  api.addHook('preHandler', guestGuard);
 
   api.post('/api/auth/logout', async (req) => {
     logout((req.headers.authorization ?? '').slice(7));

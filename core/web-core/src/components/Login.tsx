@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { LOCALES, LOCALE_NAMES, isLocale } from '@stella/shared';
 import {
-  api, ApiError, authenticate, claimLogin, pendingLogin, requestLoginLink, resendCode, setNewPassword, submitLoginCode, type PendingLogin,
+  api, ApiError, authenticate, claimLogin, guestRequested, pendingLogin, startGuest, requestLoginLink, resendCode, setNewPassword, submitLoginCode, type PendingLogin,
 } from '../store.ts';
 import { rememberLocale, useLocale, useT } from '../i18n.ts';
 import { Sky, StarMark } from '../ui/Decor.tsx';
@@ -26,6 +26,13 @@ export function Login() {
   const [busy, setBusy] = useState(false);
   const [wait, setWait] = useState(0);
   const polling = useRef(false);
+
+  // Gast-Modus: ohne Formular direkt hinein
+  const [guest, setGuest] = useState(() => guestRequested());
+  useEffect(() => {
+    if (!guest) return;
+    startGuest().catch((err) => { setGuest(false); setError((err as Error).message); });
+  }, []);
 
   useEffect(() => {
     api<{ hasUsers: boolean; registration?: 'closed' | 'invite' | 'open' }>('/api/status')
@@ -104,6 +111,8 @@ export function Login() {
   }
 
   const title = mode === 'wait' ? t('auth.checkMail') : mode === 'reset' ? t('auth.resetTitle') : mode === 'newpass' ? t('auth.newPasswordTitle') : null;
+
+  if (guest) return <div className="login" aria-busy="true"><div style={{ margin: 'auto', display: 'grid', placeItems: 'center', gap: 14 }}><StarMark size={34} /></div></div>;
 
   return (
     <div className="login">

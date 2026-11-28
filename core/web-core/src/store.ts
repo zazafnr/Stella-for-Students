@@ -22,6 +22,8 @@ export interface Me {
   edition?: 'life' | 'students';
   /** Adresse der App, zu der das Konto gehört */
   editionUrl?: string;
+  /** Gastkonto aus der Traumwelt auf evolsior.com: läuft ab, wenige Nachrichten */
+  guest?: { until: string; messages: number; left: number } | null;
   /** serverweite Funktions-Schalter (z. B. Finanzen ausgeblendet) */
   flags?: { finance?: boolean; freenotesUrl?: string | null; telegram?: boolean; studentsUrl?: string };
   settings: {
@@ -130,6 +132,15 @@ function startSession(token: string, user: Me) {
 }
 
 /** Anmelden oder registrieren. Bei einem neuen Konto (nicht das erste) schickt der Server erst einen Code per Mail: Ergebnis `{ needsVerification }`. */
+/** Gast-Modus (?guest=1, z. B. im Handy der Traumwelt): Kurzzeit-Konto ohne Anmeldung */
+export const guestRequested = () => { try { return new URLSearchParams(location.search).get('guest') === '1'; } catch { return false; } };
+export async function startGuest(): Promise<void> {
+  let timeZone = '';
+  try { timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { /* egal */ }
+  const r = await api<{ token: string; user: Me }>('/api/guest/start', { method: 'POST', json: { timeZone, locale: navigator.language } });
+  await startSession(r.token, r.user);
+}
+
 export async function authenticate(mode: 'login' | 'register', body: Record<string, string>): Promise<{ needsVerification: true; email: string } | undefined> {
   const res = await api<{ token?: string; user?: Me; needsVerification?: boolean; email?: string; requestId?: string; deviceSecret?: string }>(`/api/auth/${mode}`, {
     method: 'POST', json: { ...body, device: deviceName(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone },

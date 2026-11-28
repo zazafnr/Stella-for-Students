@@ -869,5 +869,12 @@
  "ios.filter.all": "Tudo",
  "ios.filter.homework": "Lições",
  "ios.filter.exams": "Provas",
- "ios.filter.events": "Compromissos"
+ "ios.filter.events": "Compromissos",
+ "guest.welcome": "Oi! Eu sou a Stella. Você está me testando como convidado: escreva como para um amigo: “Dentista sexta 15h”, “Me lembra de ligar pra mãe às 18h”, “Planeja minha semana”. Tudo aqui é apagado depois de 24 horas.",
+ "guest.welcome.students": "Oi! Eu sou a Stella for Students. Você está me testando como convidado: me conta de uma prova (“Prova de matemática quinta que vem”), lição de casa (“História p. 45 nº 3 quarta”) ou pede “Me testa em biologia”. Tudo aqui é apagado depois de 24 horas.",
+ "guest.banner": "Você está testando a Stella como convidado · faltam {count} mensagens",
+ "guest.cta": "Quero a Stella",
+ "guest.blocked": "Para isso você precisa de uma conta própria. Como convidado você pode conversar, planejar e criar lembretes.",
+ "guest.limit": "Essa foi sua última mensagem de convidado. Pegue a Stella para continuar – sua própria conta é grátis.",
+ "guest.unavailable": "O acesso de convidado está ocupado agora. Tente de novo mais tarde."
 }

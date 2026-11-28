@@ -869,5 +869,12 @@
  "ios.filter.all": "Hepsi",
  "ios.filter.homework": "Ödevler",
  "ios.filter.exams": "Sınavlar",
- "ios.filter.events": "Randevular"
+ "ios.filter.events": "Randevular",
+ "guest.welcome": "Merhaba! Ben Stella. Beni misafir olarak deniyorsun, bir arkadaşına yazar gibi yaz: “Cuma 15:00 dişçi”, “Saat 18'de annemi aramamı hatırlat”, “Haftamı planla”. Buradaki her şey 24 saat sonra silinir.",
+ "guest.welcome.students": "Merhaba! Ben Stella for Students. Beni misafir olarak deniyorsun: bir sınavı (“Gelecek perşembe matematik sınavı”), ödevi (“Tarih s. 45 no. 3 çarşamba”) anlat ya da “Bana biyoloji sor” de. Buradaki her şey 24 saat sonra silinir.",
+ "guest.banner": "Stella'yı misafir olarak deniyorsun · {count} mesaj kaldı",
+ "guest.cta": "Stella'yı al",
+ "guest.blocked": "Bunun için kendi hesabın gerekiyor. Misafir olarak sohbet edebilir, plan yapabilir ve hatırlatıcı kurabilirsin.",
+ "guest.limit": "Bu son misafir mesajındı. Devam etmek için Stella'yı al – kendi hesabın ücretsiz.",
+ "guest.unavailable": "Misafir erişimi şu anda yoğun. Lütfen daha sonra tekrar dene."
 }
