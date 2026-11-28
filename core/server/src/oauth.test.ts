@@ -60,12 +60,17 @@ test('Callback-Code → Gmail-Postfach mit Refresh-Token, App-Passwort-Postfach 
   assert.equal(saved[0]!.id, 'alt');
   assert.equal(saved[0]!.label, 'Privat');
   assert.equal(saved[0]!.pass, '');
-  assert.deepEqual(saved[0]!.oauth, { provider: 'google', refreshToken: 'refresh-1' });
+  assert.equal(saved[0]!.oauth!.provider, 'google');
+  assert.equal(saved[0]!.oauth!.refreshToken, 'refresh-1');
+  // ohne scope in der Antwort: alles erlaubt, was angefragt wurde (Mail + Kalender)
+  assert.ok(saved[0]!.oauth!.scopes!.includes('https://mail.google.com/'));
   assert.equal(account.user, 'lukas@gmail.com');
 
   // nach außen nie Token oder Passwort
   const pub = publicAccounts(user.id)[0] as Record<string, unknown>;
   assert.equal(pub.auth, 'google');
+  assert.equal(pub.calendar, true);
+  assert.equal(pub.missingMail, false);
   assert.ok(!('oauth' in pub) && !('pass' in pub));
 });
 

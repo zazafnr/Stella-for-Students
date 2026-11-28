@@ -1,6 +1,7 @@
 // Kern-Spiegel – nicht hier ändern, Änderungen in Stella-Life-Assistent
 // Nur für den Owner (erster Nutzer): Server-Schlüssel. Die Schlüssel selbst gehen nie zurück an den Client.
 
+import { OAUTH_PROVIDERS, providerConfigured, redirectUri } from './oauth.ts';
 import type { FastifyInstance } from 'fastify';
 import { HttpError, requireOwner } from './auth.ts';
 import { rotateInboundSecret, inboundSecretSet } from './inbound.ts';
@@ -77,6 +78,8 @@ export function registerAdminRoutes(api: FastifyInstance) {
 
   // Schlüssel zwischen dem Cloudflare-Worker für stella@ und diesem Server. Wird nur beim Erzeugen angezeigt.
   api.get('/api/admin/inbound', { preHandler: requireOwner }, async () => ({ configured: inboundSecretSet() }));
+  /** Postfach per Klick: welcher Anbieter ist eingerichtet, welche Rückkehr-Adresse gehört in die Anbieter-Konsole */
+  api.get('/api/admin/oauth', { preHandler: requireOwner }, async () => Object.fromEntries(OAUTH_PROVIDERS.map((p) => [p, { configured: providerConfigured(p), redirectUri: redirectUri(p) }])));
   api.post('/api/admin/inbound-secret', { preHandler: requireOwner }, async () => ({ secret: rotateInboundSecret(), configured: true }));
 
   // Einladungscodes für neue Konten (Registrierungsmodus „invite“)
