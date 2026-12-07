@@ -47,6 +47,7 @@ export interface Me {
     handwritingFont: boolean;
     freeNotes?: boolean;
     googleSignIn?: boolean;
+    microsoftSignIn?: boolean;
   };
 }
 

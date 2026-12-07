@@ -30,7 +30,9 @@ import { toICalendar } from './ical.ts';
 import { checkAllMail, draftReply, getMailBody, getMailEvent, isMailCategory, listAccounts, moveMail, PRESETS, publicAccounts, restoreMail, saveAccounts, setEventField, testAccount, type MailAccount } from './mail.ts';
 import { FILE_TYPES, filePath, saveDataUrl, saveFile } from './files.ts';
 import type { BookProvider } from './db.ts';
-import { finishGoogle, finishGoogleLink, finishTarget, googleAuthUrl, googleConfigured, readState, type OAuthClient } from './oauth.ts';
+import { authUrl, finishConnect, finishGoogleLink, finishTarget, googleConfigured, isOAuthProvider, microsoftConfigured, providerConfigured, readState, type OAuthClient } from './oauth.ts';
+import { detectMail } from './mail-detect.ts';
+import { syncExternalCalendars } from './connected-calendar.ts';
 import { allGroups, approve, groupDef, isGroup, isLevel, levelFor, listActions, perform, reject, undo } from './actions.ts';
 import { LlmUnavailable } from './llm.ts';
 import { buildBriefing } from './briefing.ts';
@@ -90,8 +92,10 @@ function publicUser(user: User) {
     integrations: {
       ...pluginIntegrations(user),
       mailAccounts: listAccounts(user.id).length,
-      /** Server kann "Mit Google anmelden" (GOOGLE_CLIENT_ID gesetzt) */
+      /** Server kann "Mit Google verbinden" (GOOGLE_CLIENT_ID gesetzt) */
       googleSignIn: googleConfigured(),
+      /** Server kann "Mit Microsoft verbinden" (MICROSOFT_CLIENT_ID gesetzt) */
+      microsoftSignIn: microsoftConfigured(),
     },
   };
 }
@@ -140,14 +144,19 @@ app.post('/api/auth/login', async (req) => {
   return { token, user: publicUser(user) };
 });
 
-// Rückkehr von Google nach "Mit Google anmelden" – der signierte state sagt, wer es war
-app.get('/api/oauth/google/callback', async (req, reply) => {
+// Rückkehr von Google/Microsoft nach "Verbinden" – der signierte state sagt, wer es war
+app.get('/api/oauth/:provider/callback', async (req, reply) => {
   const q = req.query as Record<string, string>;
+  const provider = (req.params as { provider: string }).provider;
   const state = readState(str(q.state));
-  if (!state) return reply.code(400).type('text/html; charset=utf-8').send(finishTarget('desktop', false, 'Der Link ist abgelaufen. Bitte in Stella nochmal auf „Mit Google anmelden“ tippen.').html);
+  if (!state || !isOAuthProvider(provider) || state.pv !== provider) {
+    return reply.code(400).type('text/html; charset=utf-8').send(finishTarget('desktop', false, 'Der Link ist abgelaufen. Bitte in Stella nochmal auf „Verbinden“ tippen.').html);
+  }
+  const name = provider === 'google' ? 'Google' : 'Microsoft';
+  const what = state.p === 'link' ? 'link' : provider === 'google' ? 'gmail' : 'outlook';
   let result: ReturnType<typeof finishTarget>;
   if (q.error || !q.code) {
-    result = finishTarget(state.c, false, q.error === 'access_denied' ? 'Du hast die Anmeldung abgebrochen.' : `Google meldet: ${str(q.error, 100) || 'kein Code'}`, state.p === 'link' ? 'link' : 'gmail');
+    result = finishTarget(state.c, false, q.error === 'access_denied' || q.error === 'consent_required' ? 'Du hast die Anmeldung abgebrochen.' : `${name} meldet: ${str(q.error_description || q.error, 200) || 'kein Code'}`, what);
   } else if (state.p === 'link') {
     // nur Adresse bestätigen: Stella antwortet danach auch Mails von dieser Adresse
     try {
@@ -161,13 +170,16 @@ app.get('/api/oauth/google/callback', async (req, reply) => {
     }
   } else {
     try {
-      const account = await finishGoogle(state.u, str(q.code, 2000));
+      const user = getUser(state.u);
+      if (!user) throw new Error('Konto nicht gefunden');
+      const account = await finishConnect(provider, state.u, str(q.code, 2000), maxMailboxes(user));
       // ein per Google verbundenes Postfach ist als Adresse schon bestätigt
       try { const u = getUser(state.u); if (u) linkVerifiedAddress(u, account.user); } catch { /* gehört schon zu einem Konto oder Limit: egal */ }
       void checkAllMail(state.u).catch(() => {});
-      result = finishTarget(state.c, true, `${account.user} ist verbunden – Stella sortiert ab jetzt deine Mails.`);
+      void syncExternalCalendars(state.u).catch(() => {});
+      result = finishTarget(state.c, true, `${account.user} ist verbunden – Stella sortiert ab jetzt deine Mails.`, what);
     } catch (err) {
-      result = finishTarget(state.c, false, (err as Error).message);
+      result = finishTarget(state.c, false, (err as Error).message, what);
     }
   }
   return result.redirect ? reply.redirect(result.redirect) : reply.type('text/html; charset=utf-8').send(result.html);
@@ -459,22 +471,48 @@ app.register(async (api) => {
 
   // ----- E-Mail -----
   api.get('/api/mail/accounts', async (req) => publicAccounts(req.user.id));
-  api.post('/api/oauth/google/start', async (req) => {
-    if (!googleConfigured()) throw new HttpError(400, 'Google-Anmeldung ist auf dem Server noch nicht eingerichtet – siehe docs/google-oauth.md.');
+  api.post('/api/oauth/:provider/start', async (req) => {
+    const provider = (req.params as { provider: string }).provider;
+    if (!isOAuthProvider(provider)) throw new HttpError(404, 'Unbekannter Anbieter');
+    if (!providerConfigured(provider)) throw new HttpError(400, 'Diese Anmeldung ist gerade nicht verfügbar.');
     const b = (req.body ?? {}) as Record<string, unknown>;
     const client = (['web', 'desktop', 'ios'].includes(str(b.client)) ? str(b.client) : 'web') as OAuthClient;
-    return { url: googleAuthUrl(req.user.id, client, str(b.email, 200) || undefined) };
+    return { url: authUrl(provider, req.user.id, client, str(b.email, 200) || undefined) };
+  });
+  /** Adresse → wie verbinden? (Google/Microsoft per Klick, iCloud mit App-Passwort, sonst Server aus der Autoconfig) */
+  api.post('/api/mail/detect', async (req) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    try {
+      const d = await detectMail(str(b.email, 200));
+      // Kann der Server die Klick-Anmeldung gerade nicht, bleibt nur das Passwort – mit fertigem Preset
+      const oauthReady = (d.kind === 'google' || d.kind === 'microsoft') && providerConfigured(d.kind);
+      return { kind: d.kind, oauth: oauthReady, server: d.imap?.host ?? null };
+    } catch (err) {
+      throw new HttpError(400, (err as Error).message);
+    }
   });
   api.post('/api/mail/accounts', async (req) => {
     const b = req.body as Record<string, unknown>;
-    const prov = (['gmail', 'icloud', 'other'].includes(str(b.provider)) ? str(b.provider) : 'other') as MailAccount['provider'];
+    const user = str(b.user, 200).trim();
+    let prov = (['gmail', 'outlook', 'icloud', 'other'].includes(str(b.provider)) ? str(b.provider) : 'other') as MailAccount['provider'];
+    let host = str(b.host, 200);
+    let port = Number(b.port) || 993;
+    let smtp: MailAccount['smtp'];
+    // Ohne Server-Angabe: aus der Adresse erkennen (niemand muss "imap.irgendwas" wissen)
+    if (prov === 'other' && !host && user) {
+      const d = await detectMail(user).catch(() => null);
+      if (d?.kind === 'google') prov = 'gmail';
+      else if (d?.kind === 'microsoft') prov = 'outlook';
+      else if (d?.kind === 'icloud') prov = 'icloud';
+      else if (d?.imap) { host = d.imap.host; port = d.imap.port; smtp = d.smtp; }
+    }
     const preset = prov === 'other' ? null : PRESETS[prov];
     const account: MailAccount = {
-      id: newId(), provider: prov, label: str(b.label, 60) || str(b.user, 200),
-      host: preset?.host ?? str(b.host, 200), port: preset?.port ?? (Number(b.port) || 993),
-      user: str(b.user, 200).trim(), pass: str(b.pass, 200).replace(/\s+/g, ''),
+      id: newId(), provider: prov, label: str(b.label, 60) || user,
+      host: preset?.host ?? host, port: preset?.port ?? port,
+      user, pass: str(b.pass, 200).replace(/\s+/g, ''), ...(smtp ? { smtp } : {}),
     };
-    if (!account.host || !account.user || !account.pass) throw new HttpError(400, 'Adresse und App-Passwort nötig');
+    if (!account.host || !account.user || !account.pass) throw new HttpError(400, 'Adresse und Passwort nötig');
     const allowed = maxMailboxes(req.user);
     if (listAccounts(req.user.id).length >= allowed) {
       const planName = currentPlanId(req.user);
@@ -488,6 +526,7 @@ app.register(async (api) => {
   api.delete('/api/mail/accounts/:id', async (req: FastifyRequest<{ Params: { id: string } }>) => {
     saveAccounts(req.user.id, listAccounts(req.user.id).filter((a) => a.id !== req.params.id));
     db.prepare('DELETE FROM mail_state WHERE user_id = ? AND account_id = ?').run(req.user.id, req.params.id);
+    await syncExternalCalendars(req.user.id).catch(() => {});
     return publicAccounts(req.user.id);
   });
   api.post('/api/mail/check', async (req) => {

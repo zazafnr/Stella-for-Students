@@ -4,7 +4,8 @@
 // Zeitfenster. Chat, Hinweise, Briefing und Wochenplanung lesen alle hieraus, damit sie sich
 // nicht widersprechen. Kommt ohne KI aus.
 
-import { addDays, formatDateDe, timeIn, todayIn, WEEKDAYS_DE, weekdayOf, type Item, type Memory, type Ymd } from '@stella/shared';
+import { externalBlocks } from './connected-calendar.ts';
+import { addDays, formatDateDe, timeIn, todayIn, WEEKDAYS_DE, weekdayOf, type CalendarBlock, type Item, type Memory, type Ymd } from '@stella/shared';
 import { db, listItems, type User } from './db.ts';
 import { listMemories, MEMORY_CATEGORIES } from './memory.ts';
 import { pluginDaySummary, pluginEstimatedBusy, pluginLessons, type Lesson } from './editions/registry.ts';
@@ -74,10 +75,14 @@ export function freeSlots(window: Interval, busy: Interval[], minMinutes = MIN_F
   return out;
 }
 
-export function dayContext(user: User, date: Ymd, today: Ymd, nowHhmm: string, lessons: Lesson[], items: Item[], memories: Memory[]): DayContext {
+/** `external`: Termine aus Google/Outlook (connected-calendar.ts); fehlt es, liest Stella sie selbst */
+export function dayContext(user: User, date: Ymd, today: Ymd, nowHhmm: string, lessons: Lesson[], items: Item[], memories: Memory[], external?: CalendarBlock[]): DayContext {
   const wd = isoWeekday(date);
   const weekend = wd >= 6;
   const busy: Busy[] = [];
+  for (const e of external ?? externalBlocks(user.id, date, date)) {
+    if (e.date === date && e.start && e.end) busy.push({ start: e.start, end: e.end, label: e.title });
+  }
   for (const l of lessons) if (l.status !== 'cancelled') busy.push({ start: l.start, end: l.end, label: l.subject ?? l.code ?? 'Unterricht' });
   for (const m of memories) {
     if (m.schedule?.days.includes(wd)) busy.push({ start: m.schedule.start, end: m.schedule.end, label: m.text });
@@ -106,11 +111,12 @@ export function buildLagebild(user: User, days = 7): Lagebild {
   const memories = listMemories(user.id);
   const allLessons = pluginLessons(user.id, today, to);
   const items = listItems(user.id, { from: addDays(today, -14), includeDone: true });
+  const external = externalBlocks(user.id, today, to);
 
   const dayList: DayContext[] = [];
   for (let d = 0; d < days; d++) {
     const date = addDays(today, d);
-    dayList.push(dayContext(user, date, today, now, allLessons.filter((l) => l.date === date), items.filter((i) => i.due === date), memories));
+    dayList.push(dayContext(user, date, today, now, allLessons.filter((l) => l.date === date), items.filter((i) => i.due === date), memories, external.filter((e) => e.date === date)));
   }
 
   const exams: ExamContext[] = items

@@ -11,6 +11,7 @@ import { maybeSendBriefing } from './briefing.ts';
 import { deliverHints } from './hints.ts';
 import { maybeOfferWeek, replanMissed } from './weekplan.ts';
 import { titleOldChats } from './conversations.ts';
+import { syncExternalCalendars } from './connected-calendar.ts';
 import { checkAllMail, listAccounts, purgeMailBodies, sendMail } from './mail.ts';
 import { pluginJobs, pluginPeriodic } from './editions/registry.ts';
 import { advanceRecurring } from './planner.ts';
@@ -96,6 +97,7 @@ async function periodic() {
     await every(`news-ask:${userId}`, 10 * 60_000, async () => { await maybeAskNews(userId); }).catch((err) => console.warn('News-Frage:', err.message));
     if (listAccounts(userId).length) {
       await every(`mail:${userId}`, 5 * 60_000, () => checkAllMail(userId)).catch((err) => console.warn('Mail:', err.message));
+      await every(`calendar:${userId}`, 15 * 60_000, () => syncExternalCalendars(userId)).catch((err) => console.warn('Kalender:', err.message));
     }
     await every(`titles:${userId}`, 30 * 60_000, () => titleOldChats(userId)).catch((err) => console.warn('Chat-Titel:', err.message));
     await every(`learn:${userId}`, 30 * 60_000, () => nightlyLearning(userId)).catch((err) => console.warn('Lernen:', err.message));
