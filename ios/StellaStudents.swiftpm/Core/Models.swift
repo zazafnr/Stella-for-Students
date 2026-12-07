@@ -616,7 +616,12 @@ struct MailAccount: Codable, Hashable, Identifiable {
     var label: String
     var provider: String
     var user: String
+    /** "google", "microsoft" oder "password" */
     var auth: String?
+    /** Kalender über dieselbe Freigabe erlaubt */
+    var calendar: Bool?
+    /** Mail-Häkchen bei der Freigabe weggelassen → neu verbinden */
+    var missingMail: Bool?
     var lastError: String?
     var checkedAt: String?
 }
@@ -645,6 +650,7 @@ struct Integrations: Codable, Hashable {
     var handwritingFont: Bool
     var freeNotes: Bool?
     var googleSignIn: Bool?
+    var microsoftSignIn: Bool?
 
     /** Bücher, WebUntis und Handschrift schickt nur ein Server mit dem Students-Plugin – ohne sie soll das Profil trotzdem laden */
     init(from decoder: Decoder) throws {
@@ -655,6 +661,7 @@ struct Integrations: Codable, Hashable {
         handwritingFont = try c.decodeIfPresent(Bool.self, forKey: .handwritingFont) ?? false
         freeNotes = try c.decodeIfPresent(Bool.self, forKey: .freeNotes)
         googleSignIn = try c.decodeIfPresent(Bool.self, forKey: .googleSignIn)
+        microsoftSignIn = try c.decodeIfPresent(Bool.self, forKey: .microsoftSignIn)
     }
 }
 
