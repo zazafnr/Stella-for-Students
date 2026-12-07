@@ -105,10 +105,15 @@ export const config = {
     /** Euro je Dollar für die Anzeige in Euro (Dashboard, Einstellungen) */
     eurPerUsd: Number(env.STELLA_EUR_PER_USD ?? 0.92),
   },
-  /** "Mit Google anmelden" für Gmail – OAuth-Client aus der Google Cloud Console */
+  /** "Mit Google verbinden" (Gmail + Kalender) – OAuth-Client aus der Google Cloud Console */
   google: {
     clientId: env.GOOGLE_CLIENT_ID ?? '',
     clientSecret: env.GOOGLE_CLIENT_SECRET ?? '',
+  },
+  /** "Mit Microsoft verbinden" (Outlook/Hotmail/Microsoft 365 + Kalender) – App-Registrierung in Microsoft Entra */
+  microsoft: {
+    clientId: env.MICROSOFT_CLIENT_ID ?? '',
+    clientSecret: env.MICROSOFT_CLIENT_SECRET ?? '',
   },
   /**
    * Funktions-Schalter. Finanzen ist vorerst ausgeblendet (Code, Tabellen und Tests bleiben):

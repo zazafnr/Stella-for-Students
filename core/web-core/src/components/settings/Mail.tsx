@@ -1,11 +1,19 @@
 // Kern-Spiegel – nicht hier ändern, Änderungen in Stella-Life-Assistent
 import { useEffect, useRef, useState } from 'react';
 import { api, refreshMe, type Me } from '../../store.ts';
+import { useT } from '../../i18n.ts';
 import { Section, Toggle, useAction } from './ui.tsx';
 
-interface Account { id: string; label: string; provider: string; user: string; auth?: 'google' | 'password'; lastError: string | null; checkedAt: string | null }
+type OAuthProvider = 'google' | 'microsoft';
+interface Account {
+  id: string; label: string; provider: string; user: string;
+  auth?: OAuthProvider | 'password'; calendar?: boolean; missingMail?: boolean;
+  lastError: string | null; checkedAt: string | null;
+}
+interface Detected { kind: 'google' | 'microsoft' | 'icloud' | 'imap'; oauth: boolean }
 
 const isDesktop = 'stellaDesktop' in window;
+const NAMES: Record<OAuthProvider, string> = { google: 'Google', microsoft: 'Microsoft' };
 
 /** Google-Logo in den Originalfarben – Googles Vorgabe für Anmelde-Knöpfe */
 function GoogleG() {
@@ -19,22 +27,40 @@ function GoogleG() {
   );
 }
 
+/** Microsoft-Logo (vier Quadrate) – Microsofts Vorgabe für Anmelde-Knöpfe */
+function MicrosoftLogo() {
+  return (
+    <svg width="17" height="17" viewBox="0 0 21 21" aria-hidden="true">
+      <rect x="1" y="1" width="9" height="9" fill="#F25022" /><rect x="11" y="1" width="9" height="9" fill="#7FBA00" />
+      <rect x="1" y="11" width="9" height="9" fill="#00A4EF" /><rect x="11" y="11" width="9" height="9" fill="#FFB900" />
+    </svg>
+  );
+}
+
+/**
+ * Postfächer verbinden – per Klick (Google, Microsoft), iCloud mit App-Passwort, andere Adressen mit Erkennung.
+ * Niemand muss Server, Ports oder Ähnliches eintippen.
+ */
 export function Mail({ me }: { me: Me }) {
+  const t = useT();
   const [run, view] = useAction();
   const [accounts, setAccounts] = useState<Account[]>([]);
-  const [manual, setManual] = useState<'icloud' | 'gmail' | 'other' | null>(null);
-  const [form, setForm] = useState({ label: '', user: '', pass: '', host: '' });
+  const [form, setForm] = useState<'icloud' | 'other' | null>(null);
+  const [fields, setFields] = useState({ label: '', user: '', pass: '' });
+  /** „Andere Adresse“: erst Adresse, dann (nur wenn nötig) Passwort */
+  const [needsPassword, setNeedsPassword] = useState<null | { unavailable: boolean }>(null);
   const [waiting, setWaiting] = useState(false);
   const poll = useRef<number | null>(null);
   const autoTrash = me.settings.mailAutoTrash !== false;
-  const google = me.integrations.googleSignIn === true;
+  const can: Record<OAuthProvider, boolean> = { google: me.integrations.googleSignIn === true, microsoft: me.integrations.microsoftSignIn === true };
+  const anyOAuth = can.google || can.microsoft;
 
   const load = () => api<Account[]>('/api/mail/accounts').then((a) => { setAccounts(a); return a; });
   useEffect(() => { void load().catch(() => {}); return () => { if (poll.current) clearInterval(poll.current); }; }, []);
 
-  /** Google-Anmeldung starten. PC-App: im normalen Browser (Google erlaubt keine eingebetteten Fenster), dann hier warten. */
-  async function signInWithGoogle(email?: string) {
-    const { url } = await api<{ url: string }>('/api/oauth/google/start', { method: 'POST', json: { client: isDesktop ? 'desktop' : 'web', email } });
+  /** Anmeldung starten. PC-App: im normalen Browser (Google/Microsoft erlauben keine eingebetteten Fenster), dann hier warten. */
+  async function connect(provider: OAuthProvider, email?: string) {
+    const { url } = await api<{ url: string }>(`/api/oauth/${provider}/start`, { method: 'POST', json: { client: isDesktop ? 'desktop' : 'web', email } });
     if (!isDesktop) { location.href = url; return; }
     window.open(url, '_blank');
     setWaiting(true);
@@ -43,7 +69,7 @@ export function Mail({ me }: { me: Me }) {
     if (poll.current) clearInterval(poll.current);
     poll.current = window.setInterval(async () => {
       const now = await load().catch(() => null);
-      const fresh = now?.find((a) => a.auth === 'google' && before.get(a.id) !== 'google');
+      const fresh = now?.find((a) => a.auth === provider && before.get(a.id) !== provider);
       if (fresh || Date.now() - started > 5 * 60_000) {
         clearInterval(poll.current!);
         poll.current = null;
@@ -52,81 +78,117 @@ export function Mail({ me }: { me: Me }) {
       }
     }, 3000);
   }
+  const connectMsg = (p: OAuthProvider) => (isDesktop ? t('settings.mail.inBrowser') : t('settings.mail.toProvider', { provider: NAMES[p] }));
+
+  function open(which: 'icloud' | 'other' | null) {
+    setForm(which);
+    setNeedsPassword(null);
+    setFields({ label: '', user: '', pass: '' });
+  }
+
+  /** „Andere Adresse“, Schritt 1: Stella erkennt den Anbieter und lenkt um */
+  async function detect() {
+    const d = await api<Detected>('/api/mail/detect', { method: 'POST', json: { email: fields.user } });
+    if ((d.kind === 'google' || d.kind === 'microsoft') && d.oauth) return connect(d.kind, fields.user);
+    if (d.kind === 'icloud') { setForm('icloud'); return; }
+    setNeedsPassword({ unavailable: d.kind === 'google' || d.kind === 'microsoft' });
+  }
+
+  async function save() {
+    setAccounts(await api('/api/mail/accounts', { method: 'POST', json: { ...fields, provider: form === 'icloud' ? 'icloud' : 'other' } }));
+    open(null);
+    await refreshMe();
+  }
+
+  const authPill = (a: Account) => (a.auth === 'google' || a.auth === 'microsoft'
+    ? `${NAMES[a.auth]}${a.calendar ? ` · ${t('settings.mail.withCalendar')}` : ''}`
+    : a.provider === 'icloud' ? t('settings.mail.appPassword') : t('settings.mail.authPassword'));
+  const oauthFor = (a: Account): OAuthProvider | null => (a.provider === 'gmail' ? 'google' : a.provider === 'outlook' ? 'microsoft' : null);
 
   return (
-    <Section title="E-Mail">
-      <p className="muted">Stella schaut alle 5 Minuten in deine Postfächer: Wichtiges bekommst du als Nachricht, Werbung und Spam wandern in den Papierkorb (in der Inbox wiederherstellbar). Instagram-/TikTok-Benachrichtigungen landen unter Inbox → Social.</p>
-      <Toggle label="Werbung & Spam automatisch in den Papierkorb" checked={autoTrash}
-        onChange={(v) => run(async () => { await api('/api/settings', { method: 'PATCH', json: { mailAutoTrash: v } }); await refreshMe(); }, 'Gespeichert.')} />
+    <Section title={t('settings.email')}>
+      <p className="muted">{t('settings.mail.intro')}</p>
+      <Toggle label={t('settings.mail.autoTrash')} checked={autoTrash}
+        onChange={(v) => run(async () => { await api('/api/settings', { method: 'PATCH', json: { mailAutoTrash: v } }); await refreshMe(); }, t('common.save'))} />
 
       {accounts.length > 0 && (
         <div className="shelf">
-          {accounts.map((a) => (
-            <div key={a.id} className="shelf-row">
-              <span>
-                {a.provider === 'gmail' ? '📮' : a.provider === 'icloud' ? '☁️' : '✉️'} <strong>{a.label}</strong> <span className="muted">{a.user}</span>
-                <span className="pill gray" style={{ marginLeft: 6 }}>{a.auth === 'google' ? 'Google-Anmeldung' : 'App-Passwort'}</span>
-                {a.lastError ? <span className="error-text"> · {a.lastError}</span> : a.checkedAt ? <span className="muted"> · ✓</span> : null}
-              </span>
-              <span className="row" style={{ gap: 6 }}>
-                {google && a.provider === 'gmail' && (a.auth !== 'google' || a.lastError) && (
-                  <button type="button" className="link" onClick={() => run(() => signInWithGoogle(a.user), isDesktop ? 'Im Browser weiter …' : 'Weiter zu Google …')}>
-                    {a.auth === 'google' ? 'Neu verbinden' : 'Auf Google umstellen'}
-                  </button>
-                )}
-                <button type="button" className="link danger" aria-label={`${a.label} entfernen`} onClick={() => run(async () => setAccounts(await api(`/api/mail/accounts/${a.id}`, { method: 'DELETE' })), 'Entfernt.')}>✕</button>
-              </span>
-            </div>
-          ))}
+          {accounts.map((a) => {
+            const p = oauthFor(a);
+            const fix = p && can[p] && (a.auth !== p || a.lastError || a.missingMail);
+            return (
+              <div key={a.id} className="shelf-row">
+                <span>
+                  {a.provider === 'gmail' ? '📮' : a.provider === 'outlook' ? '📨' : a.provider === 'icloud' ? '☁️' : '✉️'} <strong>{a.label}</strong> <span className="muted">{a.user}</span>
+                  <span className="pill gray" style={{ marginLeft: 6 }}>{authPill(a)}</span>
+                  {a.missingMail ? <span className="error-text"> · {t('settings.mail.missingMail')}</span>
+                    : a.lastError ? <span className="error-text"> · {a.lastError}</span> : a.checkedAt ? <span className="muted"> · ✓</span> : null}
+                </span>
+                <span className="row" style={{ gap: 6 }}>
+                  {fix && (
+                    <button type="button" className="link" onClick={() => run(() => connect(p, a.user), connectMsg(p))}>
+                      {a.auth === p ? t('settings.mail.reconnect') : t('settings.mail.switchToOAuth')}
+                    </button>
+                  )}
+                  <button type="button" className="link danger" aria-label={t('settings.mail.remove', { name: a.label })}
+                    onClick={() => run(async () => setAccounts(await api(`/api/mail/accounts/${a.id}`, { method: 'DELETE' })), t('settings.mail.removed'))}>✕</button>
+                </span>
+              </div>
+            );
+          })}
         </div>
       )}
 
-      <h3>Postfach hinzufügen</h3>
+      <h3>{t('settings.mail.add')}</h3>
       <div className="connect-grid">
-        {google ? (
-          <button type="button" className="btn-google" disabled={waiting} onClick={() => run(() => signInWithGoogle(), isDesktop ? 'Melde dich im Browser bei Google an – Stella wartet hier.' : 'Weiter zu Google …')}>
-            <GoogleG />{waiting ? 'Warte auf Google …' : 'Mit Google anmelden'}
+        {can.google && (
+          <button type="button" className="btn-google" disabled={waiting} onClick={() => run(() => connect('google'), connectMsg('google'))}>
+            <GoogleG />{t('settings.mail.google')}
           </button>
-        ) : (
-          <button type="button" className={manual === 'gmail' ? 'btn' : 'btn secondary'} onClick={() => setManual('gmail')}>📮 Gmail</button>
         )}
-        <button type="button" className={manual === 'icloud' ? 'btn' : 'btn secondary'} onClick={() => setManual('icloud')}>☁️ iCloud</button>
-        <button type="button" className={manual === 'other' ? 'btn' : 'btn secondary'} onClick={() => setManual('other')}>✉️ Andere</button>
+        {can.microsoft && (
+          <button type="button" className="btn-google" disabled={waiting} onClick={() => run(() => connect('microsoft'), connectMsg('microsoft'))}>
+            <MicrosoftLogo />{t('settings.mail.microsoft')}
+          </button>
+        )}
+        <button type="button" className={form === 'icloud' ? 'btn' : 'btn secondary'} onClick={() => open(form === 'icloud' ? null : 'icloud')}>☁️ {t('settings.mail.icloud')}</button>
+        <button type="button" className={form === 'other' ? 'btn' : 'btn secondary'} onClick={() => open(form === 'other' ? null : 'other')}>✉️ {t('settings.mail.other')}</button>
       </div>
-      {waiting && <p className="hint">Sobald du bei Google auf „Zulassen“ getippt hast, taucht das Postfach hier auf. Zeigt Google „App nicht überprüft“: auf „Erweitert“ → „Weiter zu Stella“ – das ist deine eigene Stella.</p>}
-      {google && !manual && <p className="muted small">Gmail ohne App-Passwort: einfach anmelden und zulassen. <button type="button" className="link small" onClick={() => setManual('gmail')}>Lieber mit App-Passwort</button></p>}
+      {waiting ? <p className="hint">{t('settings.mail.waiting')} {t('settings.mail.waitingHint')}</p>
+        : anyOAuth && !form && <p className="muted small">{t('settings.mail.oneTap')}</p>}
 
-      {manual && (
+      {form === 'icloud' && (
+        <form className="form-grid two rise" onSubmit={(e) => { e.preventDefault(); void run(save, t('settings.mail.connected')); }}>
+          <ol className="steps" style={{ gridColumn: '1 / -1' }}>
+            <li>{t('settings.mail.icloudStep1')}</li>
+            <li><a href="https://account.apple.com/account/manage" target="_blank" rel="noreferrer">{t('settings.mail.icloudStep2')}</a></li>
+            <li>{t('settings.mail.icloudStep3')}</li>
+          </ol>
+          <label>{t('settings.mail.email')}<input type="email" required value={fields.user} onChange={(e) => setFields({ ...fields, user: e.target.value })} /></label>
+          <label>{t('settings.mail.appPassword')}<input type="password" required autoComplete="off" placeholder="xxxx-xxxx-xxxx-xxxx" value={fields.pass} onChange={(e) => setFields({ ...fields, pass: e.target.value })} /></label>
+          <label>{t('settings.mail.name')}<input placeholder={t('settings.mail.namePlaceholder')} value={fields.label} onChange={(e) => setFields({ ...fields, label: e.target.value })} /></label>
+          <button type="submit" className="btn">{t('settings.mail.connect')}</button>
+        </form>
+      )}
+
+      {form === 'other' && (
         <form className="form-grid two rise" onSubmit={(e) => {
           e.preventDefault();
-          void run(async () => {
-            setAccounts(await api('/api/mail/accounts', { method: 'POST', json: { ...form, provider: manual } }));
-            setForm({ label: '', user: '', pass: '', host: '' });
-            setManual(null);
-            await refreshMe();
-          }, 'Verbunden! Ab jetzt sortiert Stella neue Mails.');
+          if (!needsPassword) void run(detect, '');
+          else void run(save, t('settings.mail.connected'));
         }}>
-          {manual !== 'other' && (
-            <ol className="steps" style={{ gridColumn: '1 / -1' }}>
-              {manual === 'icloud' ? (
-                <>
-                  <li>iCloud kennt keine Anmeldung für fremde Apps – dafür gibt es ein <strong>App-Passwort</strong> (dein Apple-Passwort bleibt geheim).</li>
-                  <li><a href="https://account.apple.com/account/manage" target="_blank" rel="noreferrer">account.apple.com</a> → <strong>Anmeldung und Sicherheit</strong> → <strong>App-spezifische Passwörter</strong> → „+“ → Name „Stella“.</li>
-                  <li>Das Passwort (xxxx-xxxx-xxxx-xxxx) hier einfügen, dazu deine iCloud-Adresse.</li>
-                </>
-              ) : (
-                <>
-                  <li><a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer">myaccount.google.com/apppasswords</a> öffnen (braucht Bestätigung in zwei Schritten).</li>
-                  <li>Name „Stella“ → <strong>Erstellen</strong> → die 16 Zeichen hier einfügen.</li>
-                </>
-              )}
-            </ol>
+          <p className="muted small" style={{ gridColumn: '1 / -1' }}>
+            {needsPassword ? (needsPassword.unavailable ? t('settings.mail.unavailable') : t('settings.mail.otherPassword')) : t('settings.mail.otherHint')}
+          </p>
+          <label>{t('settings.mail.email')}<input type="email" required autoFocus value={fields.user} readOnly={!!needsPassword}
+            onChange={(e) => setFields({ ...fields, user: e.target.value })} /></label>
+          {needsPassword && (
+            <>
+              <label>{t('settings.mail.authPassword')}<input type="password" required autoComplete="off" autoFocus value={fields.pass} onChange={(e) => setFields({ ...fields, pass: e.target.value })} /></label>
+              <label>{t('settings.mail.name')}<input placeholder={t('settings.mail.namePlaceholder')} value={fields.label} onChange={(e) => setFields({ ...fields, label: e.target.value })} /></label>
+            </>
           )}
-          <label>E-Mail-Adresse<input type="email" required value={form.user} onChange={(e) => setForm({ ...form, user: e.target.value })} /></label>
-          <label>App-Passwort<input type="password" required autoComplete="off" value={form.pass} onChange={(e) => setForm({ ...form, pass: e.target.value })} /></label>
-          <label>Name<input placeholder="z. B. Privat, Schule" value={form.label} onChange={(e) => setForm({ ...form, label: e.target.value })} /></label>
-          {manual === 'other' && <label>IMAP-Server<input placeholder="imap.example.com" value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} /></label>}
-          <button type="submit" className="btn">Verbinden</button>
+          <button type="submit" className="btn">{needsPassword ? t('settings.mail.connect') : t('settings.mail.continue')}</button>
         </form>
       )}
       {view}

@@ -7,10 +7,10 @@
 //   newsletter/spam → Papierkorb (nicht endgültig gelöscht, in der App wiederherstellbar)
 //   normal      → bleibt einfach liegen
 //
-// Gmail geht mit "Mit Google anmelden" (oauth.ts, IMAP über XOAUTH2) oder einem App-Passwort.
-// iCloud kennt keine Anmeldung für fremde Apps – dort braucht es ein App-Passwort:
-//   Gmail:  myaccount.google.com → Sicherheit → 2-Faktor an → "App-Passwörter"
-//   iCloud: account.apple.com → Anmeldung & Sicherheit → "App-spezifische Passwörter"
+// Gmail und Outlook/Microsoft 365 gehen per Klick ("Mit Google/Microsoft verbinden", oauth.ts, IMAP/SMTP über XOAUTH2).
+// iCloud kennt keine Anmeldung für fremde Apps – dort braucht es ein App-Passwort
+//   (account.apple.com → Anmeldung & Sicherheit → "App-spezifische Passwörter").
+// Andere Anbieter: Adresse + Passwort, den Server findet mail-detect.ts selbst.
 
 import { ImapFlow } from 'imapflow';
 import nodemailer from 'nodemailer';
@@ -18,14 +18,14 @@ import { simpleParser } from 'mailparser';
 import { getSecret, setSecret } from './auth.ts';
 import { addMessage, db, getUser, newId, now, type User } from './db.ts';
 import { complete, groqAvailable, LlmUnavailable, llmAvailable } from './llm.ts';
-import { accessToken } from './oauth.ts';
+import { accessToken, hasCalendarScope, hasMailScope, type OAuthProvider } from './oauth.ts';
 import { whoIs } from './profile.ts';
 import { levelFor, perform } from './actions.ts';
 import { formatDateDe, todayIn, voice } from '@stella/shared';
 import { pushToUser } from './push.ts';
 import { voiceOf } from './locale.ts';
 
-export type MailProvider = 'gmail' | 'icloud' | 'other';
+export type MailProvider = 'gmail' | 'outlook' | 'icloud' | 'other';
 
 export interface MailAccount {
   id: string;
@@ -34,14 +34,17 @@ export interface MailAccount {
   host: string;
   port: number;
   user: string;
-  /** App-Passwort; leer bei Google-Anmeldung */
+  /** App-Passwort; leer bei Anmeldung über Google/Microsoft */
   pass: string;
-  /** "Mit Google anmelden": Refresh-Token statt Passwort */
-  oauth?: { provider: 'google'; refreshToken: string };
+  /** "Mit Google/Microsoft verbinden": Refresh-Token statt Passwort; `scopes` = was der Nutzer erlaubt hat (fehlt bei alten Konten) */
+  oauth?: { provider: OAuthProvider; refreshToken: string; scopes?: string[] };
+  /** Postausgang, wenn er nicht aus dem IMAP-Server folgt (von mail-detect.ts gefunden) */
+  smtp?: { host: string; port: number; secure: boolean };
 }
 
 export const PRESETS: Record<Exclude<MailProvider, 'other'>, { host: string; port: number }> = {
   gmail: { host: 'imap.gmail.com', port: 993 },
+  outlook: { host: 'outlook.office365.com', port: 993 },
   icloud: { host: 'imap.mail.me.com', port: 993 },
 };
 
@@ -81,19 +84,26 @@ export function publicAccounts(userId: string) {
     { account_id: string; last_error: string | null; checked_at: string | null }[];
   return listAccounts(userId).map(({ pass: _pass, oauth, ...a }) => {
     const s = state.find((x) => x.account_id === a.id);
-    return { ...a, auth: oauth ? 'google' : 'password', lastError: s?.last_error ?? null, checkedAt: s?.checked_at ?? null };
+    return {
+      ...a, auth: oauth?.provider ?? 'password',
+      /** Kalender über dieselbe Freigabe erlaubt */
+      calendar: oauth ? hasCalendarScope(oauth.provider, oauth.scopes) : false,
+      /** Nutzer hat bei der Freigabe das Mail-Häkchen weggelassen → neu verbinden */
+      missingMail: oauth ? !hasMailScope(oauth.provider, oauth.scopes) : false,
+      lastError: s?.last_error ?? null, checkedAt: s?.checked_at ?? null,
+    };
   });
 }
 
-async function defaultClient(a: MailAccount) {
-  const auth = a.oauth ? { user: a.user, accessToken: await accessToken(a) } : { user: a.user, pass: a.pass };
-  return new ImapFlow({ host: a.host, port: a.port, secure: true, auth, logger: false });
+async function defaultClient(a: MailAccount, userId?: string) {
+  const auth = a.oauth ? { user: a.user, accessToken: await accessToken(a, userId) } : { user: a.user, pass: a.pass };
+  return new ImapFlow({ host: a.host, port: a.port, secure: a.port !== 143, auth, logger: false });
 }
 
 // Für Tests austauschbar (Mock-Postfach statt echtem IMAP-Server)
-let clientFactory: (a: MailAccount) => Promise<ImapFlow> = defaultClient;
-export function setMailClientFactory(f?: (a: MailAccount) => Promise<ImapFlow>) { clientFactory = f ?? defaultClient; }
-const client = (a: MailAccount) => clientFactory(a);
+let clientFactory: (a: MailAccount, userId?: string) => Promise<ImapFlow> = defaultClient;
+export function setMailClientFactory(f?: (a: MailAccount, userId?: string) => Promise<ImapFlow>) { clientFactory = f ?? defaultClient; }
+const client = (a: MailAccount, userId?: string) => clientFactory(a, userId);
 
 export async function testAccount(a: MailAccount) {
   const c = await client(a);
@@ -235,7 +245,7 @@ export function mailAction(v: Verdict & { fromRule?: boolean }, subjectAndFrom: 
 async function checkAccount(userId: string, account: MailAccount) {
   const user = getUser(userId)!;
   const autoTrash = levelFor(user, 'mail_sort') === 'auto';
-  const c = await client(account);
+  const c = await client(account, userId);
   await c.connect();
   const lock = await c.getMailboxLock('INBOX');
   try {
@@ -356,7 +366,7 @@ export async function restoreMail(userId: string, eventId: string) {
   const payload = JSON.parse(row.payload) as { accountId: string; messageId: string | null; action: string };
   const account = listAccounts(userId).find((a) => a.id === payload.accountId);
   if (!account || !payload.messageId || payload.action !== 'trash') throw new Error('Kann nicht wiederhergestellt werden');
-  const c = await client(account);
+  const c = await client(account, userId);
   await c.connect();
   try {
     const trash = await trashPath(c);
@@ -379,8 +389,9 @@ export async function restoreMail(userId: string, eventId: string) {
 
 const SMTP: Record<MailProvider, (a: MailAccount) => { host: string; port: number; secure: boolean }> = {
   gmail: () => ({ host: 'smtp.gmail.com', port: 465, secure: true }),
+  outlook: () => ({ host: 'smtp.office365.com', port: 587, secure: false }),
   icloud: () => ({ host: 'smtp.mail.me.com', port: 587, secure: false }),
-  other: (a) => ({ host: a.host.replace(/^imap\./i, 'smtp.'), port: 587, secure: false }),
+  other: (a) => a.smtp ?? ({ host: a.host.replace(/^imap\./i, 'smtp.'), port: 587, secure: false }),
 };
 
 export interface OutgoingMail { accountId: string; to: string; subject: string; body: string; inReplyTo?: string | null; eventId?: string | null }
@@ -389,7 +400,7 @@ export async function sendMail(userId: string, m: OutgoingMail) {
   const account = listAccounts(userId).find((a) => a.id === m.accountId);
   if (!account) throw new Error('Postfach nicht gefunden');
   const auth = account.oauth
-    ? { type: 'OAuth2' as const, user: account.user, accessToken: await accessToken(account) }
+    ? { type: 'OAuth2' as const, user: account.user, accessToken: await accessToken(account, userId) }
     : { user: account.user, pass: account.pass };
   const transport = nodemailer.createTransport({ ...SMTP[account.provider](account), auth });
   await transport.sendMail({
@@ -490,7 +501,7 @@ export async function getMailBody(userId: string, eventId: string): Promise<{ bo
   if (!ev) throw new Error('Mail nicht gefunden');
   const account = listAccounts(userId).find((a) => a.id === ev.payload.accountId);
   if (!account) throw new Error('Das Postfach ist nicht mehr verbunden');
-  const c = await client(account);
+  const c = await client(account, userId);
   await c.connect();
   let source: Buffer | null;
   try {
@@ -516,7 +527,7 @@ async function trashMail(userId: string, eventId: string): Promise<boolean> {
   const ev = getMailEvent(userId, eventId);
   const account = ev && listAccounts(userId).find((a) => a.id === ev.payload.accountId);
   if (!ev || !account) return false;
-  const c = await client(account);
+  const c = await client(account, userId);
   await c.connect();
   try {
     const trash = await trashPath(c);

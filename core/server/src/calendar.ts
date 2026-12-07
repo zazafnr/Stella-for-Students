@@ -13,6 +13,7 @@ import { pluginLessons } from './editions/registry.ts';
 import { listGoals } from './goals.ts';
 import { listMemories } from './memory.ts';
 import { perform } from './actions.ts';
+import { externalBlocks } from './connected-calendar.ts';
 
 const MAX_DAYS = 62;
 const YMD = /^\d{4}-\d{2}-\d{2}$/;
@@ -30,12 +31,14 @@ export function buildCalendar(user: User, from: Ymd, to: Ymd): CalendarResponse 
   const lessons = pluginLessons(user.id, from, to);
   const memories = listMemories(user.id);
   const goals = listGoals(user, false, today).filter((g) => g.status === 'active' && g.checkIn);
+  const external = externalBlocks(user.id, from, to);
 
   const days: CalendarDay[] = [];
   for (let date = from; date <= to; date = addDays(date, 1)) {
     const dayItems = items.filter((i) => i.due === date);
     const dayLessons = lessons.filter((l) => l.date === date);
-    const blocks: CalendarBlock[] = blocksForItems(dayItems);
+    const dayExternal = external.filter((e) => e.date === date);
+    const blocks: CalendarBlock[] = [...blocksForItems(dayItems), ...dayExternal];
 
     for (const l of dayLessons) {
       blocks.push({
@@ -56,7 +59,7 @@ export function buildCalendar(user: User, from: Ymd, to: Ymd): CalendarResponse 
     }
     blocks.sort((a, b) => (a.start ?? '99:99').localeCompare(b.start ?? '99:99') || a.title.localeCompare(b.title));
 
-    const ctx = date >= today ? dayContext(user, date, today, nowHhmm, dayLessons, dayItems, memories) : null;
+    const ctx = date >= today ? dayContext(user, date, today, nowHhmm, dayLessons, dayItems, memories, dayExternal) : null;
     days.push({ date, blocks, free: ctx?.free ?? [], freeMinutes: ctx?.freeMinutes ?? 0, load: dayLoad(blocks) });
   }
   return { today, from, to, days };

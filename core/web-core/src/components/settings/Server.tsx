@@ -36,6 +36,7 @@ export function Server() {
       <SmtpCard status={keys.smtp} onChange={setKeys} />
       <StripeCard status={keys.stripe} onChange={setKeys} />
       <PlansAdmin />
+      <OAuthCard />
       <InboundCard />
       <Invites />
       <DevWeather />
@@ -212,6 +213,28 @@ function PlansAdmin() {
         {view}
       </Section>
     </>
+  );
+}
+
+/** „Mit Google/Microsoft verbinden“: Kund:innen sehen die Knöpfe nur, wenn der Anbieter hier eingerichtet ist */
+function OAuthCard() {
+  const [state, setState] = useState<Record<'google' | 'microsoft', { configured: boolean; redirectUri: string }> | null>(null);
+  useEffect(() => { api<typeof state>('/api/admin/oauth').then(setState).catch(() => {}); }, []);
+  if (!state) return null;
+  const row = (name: string, s: { configured: boolean; redirectUri: string }, env: string, doc: string) => (
+    <div className="shelf-row" key={name}>
+      <span><strong>{name}</strong> {s.configured ? <span style={{ color: 'var(--green)' }}>eingerichtet</span> : <span style={{ color: 'var(--pink-text)' }}>fehlt – {env} in /etc/stella/stella.env ({doc})</span>}</span>
+      <code className="small" style={{ wordBreak: 'break-all' }}>{s.redirectUri}</code>
+    </div>
+  );
+  return (
+    <Section title="Postfach per Klick (Google, Microsoft)">
+      <p className="muted small">Damit Kund:innen Gmail/Outlook samt Kalender mit einem Klick verbinden, braucht der Server je Anbieter einmal einen OAuth-Zugang. Ohne ihn fehlt der Knopf in der App. Die Rückkehr-Adresse gehört in die Konsole des Anbieters.</p>
+      <div className="shelf">
+        {row('Google', state.google, 'GOOGLE_CLIENT_ID/SECRET', 'docs/google-oauth.md')}
+        {row('Microsoft', state.microsoft, 'MICROSOFT_CLIENT_ID/SECRET', 'docs/microsoft-oauth.md')}
+      </div>
+    </Section>
   );
 }
 

@@ -15,7 +15,7 @@ const OPEN = new Set([
   'components/Inbox.tsx', 'components/Goals.tsx', 'components/Planner.tsx', 'components/Finance.tsx',
   
   'components/Settings.tsx',
-  'components/settings/Server.tsx', 'components/settings/Books.tsx', 'components/settings/Mail.tsx', 'components/settings/Assistant.tsx',
+  'components/settings/Server.tsx', 'components/settings/Books.tsx', 'components/settings/Assistant.tsx',
   'components/settings/Addresses.tsx', 'components/settings/Finance.tsx', 'components/settings/Untis.tsx', 'components/settings/Handwriting.tsx',
   
   
