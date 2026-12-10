@@ -621,6 +621,8 @@ export interface UserSettings {
   homeworkAutopilot?: boolean;
   /** Werbung/Spam automatisch in den Papierkorb */
   mailAutoTrash?: boolean;
+  /** Tageslimit: höchstens ein Drittel des Wochen-Kontingents an einem Tag (Standard an; die Nutzerin kann es ausschalten) */
+  dailyLimit?: boolean;
   /** wie Stella schreibt: nett, frech oder cool */
   tone?: Tone;
   /** Morning Briefing: "auto" = vor der ersten Stunde, "HH:MM" = feste Zeit, "off" = aus */

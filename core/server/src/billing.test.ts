@@ -44,7 +44,7 @@ const billing = await import('./billing.ts');
 const { handleChat } = await import('./assistant.ts');
 const { resolveTier } = await import('./router.ts');
 const { recordCost } = await import('./costs.ts');
-const { effectivePlan, PLANS } = await import('@stella/shared');
+const { effectivePlan, netMonthlyCents, PLANS, usageComparison, weeklyBudgetMicroUsd, WEEKS_PER_MONTH } = await import('@stella/shared');
 
 const sent: { to: string; subject: string; text: string }[] = [];
 setMailTransportFactory(() => ({ sendMail: async (m: { to: string; subject: string; text: string }) => { sent.push(m); return {} as never; } }));
@@ -67,27 +67,47 @@ await app.register(async (api) => { api.addHook('preHandler', requireUser); bill
 await app.ready();
 after(async () => { await app.close(); stripe.close(); await claude.close(); });
 
-test('Abos und Limits: Free, Plus, Pro, Max – der Owner hat Max, Overrides gelten ohne Code-Änderung', () => {
+/** Kosten fürs Budget buchen: Haiku-Ausgabe kostet 0,5 $ je Mio. Tokens → 2 Tokens je Mikro-Dollar */
+const spend = (userId: string, microUsd: number, model = 'claude-haiku-5-5') => recordCost(model, { input: 0, output: Math.ceil(microUsd * 2) }, userId);
+const budgetOf = (u: Parameters<typeof billing.budgetStatus>[0]) => billing.budgetStatus(u).budget;
+
+test('Abos und Budgets: Free, Plus, Pro, Max – der Owner hat Max, Overrides gelten ohne Code-Änderung', () => {
   const mia = mk('Mia');
   assert.equal(billing.currentPlanId(mia()), 'free');
   assert.equal(billing.currentPlanId(owner), 'max', 'Owner (erstes Konto) hat Max');
-  assert.equal(billing.planOf(mia()).limits.aiMessagesPerDay, 15);
-  assert.equal(PLANS.plus.limits.aiMessagesPerDay, 60);
-  assert.equal(PLANS.pro.limits.proTasksPerMonth, 40);
+  // Budget pro Woche = 50 % vom Netto (Jahresabo, nach 20 % USt. und Stripe) ÷ 4,43 – in Mikro-Dollar
+  const plus = weeklyBudgetMicroUsd(PLANS.plus);
+  assert.ok(Math.abs(plus - 656_600) < 2_000, `Plus ≈ 0,60 €/Woche (${plus})`);
+  assert.ok(weeklyBudgetMicroUsd(PLANS.free) < plus / 9);
+  // jedes bezahlte Abo bleibt im Plus: 100 % Nutzung kostet höchstens die Hälfte vom Netto
+  for (const p of [PLANS.plus, PLANS.pro, PLANS.max]) {
+    const spendEurCents = (weeklyBudgetMicroUsd(p) / 10_000) * 0.92 * WEEKS_PER_MONTH;
+    assert.ok(spendEurCents <= netMonthlyCents(p) * 0.5 + 0.01, `${p.id}: Marge mindestens 50 %`);
+  }
   assert.equal(PLANS.max.limits.mailboxes, 999);
   assert.deepEqual([PLANS.free, PLANS.plus, PLANS.pro, PLANS.max].map((p) => p.priceCents), [0, 800, 1500, 3500]);
+  // Vergleich ohne Zahlen: Plus gegen Free, Pro und Max gegen Plus
+  assert.deepEqual(usageComparison(Object.values(PLANS)), { free: null, plus: { base: 'free', factor: 10 }, pro: { base: 'plus', factor: 2 }, max: { base: 'plus', factor: 4 } });
   // hasFeature je Abo: Bildschirmzeit erst ab Plus
   assert.equal(billing.planAllows(mia(), 'screenTime'), false);
   billing.giftPlan(mia().id, 'plus', null);
   assert.equal(billing.planAllows(mia(), 'screenTime'), true);
   assert.equal(billing.maxMailboxes(mia()), 2);
-  // Owner ändert Limits ohne Deploy
-  billing.setPlanOverrides({ plus: { aiMessagesPerDay: 100, bogus: 5 }, free: { aiMessagesPerDay: -3 } });
-  assert.equal(billing.planFor('plus').limits.aiMessagesPerDay, 100);
-  assert.equal(billing.planFor('free').limits.aiMessagesPerDay, 15, 'Unsinn wird verworfen');
+  // Owner ändert das Budget ohne Deploy
+  billing.setPlanOverrides({ plus: { weeklyBudgetMicroUsd: 1_000_000, bogus: 5 }, free: { weeklyBudgetMicroUsd: -3 } });
+  assert.equal(budgetOf(mia()), 1_000_000);
+  assert.equal(weeklyBudgetMicroUsd(billing.planFor('free')), weeklyBudgetMicroUsd(PLANS.free), 'Unsinn wird verworfen');
   billing.setPlanOverrides({});
-  assert.equal(billing.planFor('plus').limits.aiMessagesPerDay, 60);
+  assert.equal(budgetOf(mia()), plus);
   assert.equal(effectivePlan('pro').limits.newsFavorites, true);
+});
+
+test('Woche beginnt Montag 00:00 in der Zeitzone der Nutzerin', () => {
+  const u = { id: 'x', timeZone: 'Europe/Vienna' };
+  assert.equal(billing.weekStartOf(u, new Date('2026-12-10T12:00:00Z')), '2026-12-07', 'Donnerstag → Montag davor');
+  assert.equal(billing.weekStartOf(u, new Date('2026-12-13T23:30:00Z')), '2026-12-14', 'Sonntag 23:30 UTC ist in Wien schon Montag 00:30');
+  assert.equal(billing.weekStartOf(u, new Date('2026-12-07T00:30:00Z')), '2026-12-07');
+  assert.equal(billing.budgetStatus({ id: 'x', timeZone: 'Europe/Vienna' }, new Date('2026-12-10T12:00:00Z')).resetsAt, '2026-12-13T23:00:00.000Z');
 });
 
 test('Tageswechsel in der Zeitzone: gleicher Moment, zwei Zeitzonen, zwei Zähler', () => {
@@ -109,45 +129,68 @@ test('Tageswechsel in der Zeitzone: gleicher Moment, zwei Zeitzonen, zwei Zähle
   assert.match((db.prepare("SELECT period FROM usage_counters WHERE user_id = ? AND kind = 'pro_task'").get(b().id) as { period: string }).period, /^\d{4}-\d{2}$/);
 });
 
-test('Limits je Abo: Free 15 KI-Nachrichten am Tag; freundlicher Hinweis, Kurznotizen gehen weiter, Upgrade-Hinweis nur einmal am Tag', async () => {
+test('Budget leer: freundlicher Hinweis ohne Zahlen, Kurznotizen gehen weiter, Upgrade-Hinweis nur einmal am Tag', async () => {
   const lena = mk('Lena');
-  for (let i = 0; i < 15; i++) {
-    const r = await handleChat(lena(), `Erzähl mir etwas Nettes Nummer ${i}`, `fr${i}`);
-    assert.equal(r.messages.at(-1)!.text, 'Antwort von Haiku', `Nachricht ${i + 1} geht noch`);
-  }
-  assert.equal(billing.usedCount(lena(), 'ai_message'), 15);
+  const r0 = await handleChat(lena(), 'Erzähl mir etwas Nettes', 'fr0');
+  assert.equal(r0.messages.at(-1)!.text, 'Antwort von Haiku');
+  spend(lena().id, budgetOf(lena()));
+  assert.equal(billing.budgetStatus(lena()).weekPercent, 100);
   const over = await handleChat(lena(), 'Und noch eine freie Frage ohne Schlagwort', 'fr16');
-  assert.match(over.messages.at(-1)!.text, /15 KI-Nachrichten für heute/);
-  assert.match(over.messages.at(-1)!.text, /Plus .* 60 KI-Nachrichten pro Tag/, 'Hinweis auf das nächste Abo');
+  assert.match(over.messages.at(-1)!.text, /KI-Kontingent für diese Woche ist aufgebraucht/);
+  assert.match(over.messages.at(-1)!.text, /Plus .* etwa 10× so viel Nutzung/, 'Hinweis auf das nächste Abo – ohne Nachrichten-Zahlen');
   const over2 = await handleChat(lena(), 'Noch eine freie Frage ohne Schlagwort', 'fr17');
-  assert.match(over2.messages.at(-1)!.text, /15 KI-Nachrichten/);
+  assert.match(over2.messages.at(-1)!.text, /diese Woche/);
   assert.ok(!/Plus/.test(over2.messages.at(-1)!.text), 'der Upgrade-Hinweis kommt höchstens einmal am Tag');
-  // Kurznotizen gehen weiter und zählen nicht
+  // Kurznotizen gehen weiter und kosten nichts
+  const before = billing.budgetStatus(lena()).weekSpent;
   const note = await handleChat(lena(), 'Mathe HÜ S. 45 Nr. 3 Freitag', 'fr18');
   assert.match(note.messages[0]!.text, /Notiert/);
-  assert.equal(billing.usedCount(lena(), 'ai_message'), 15);
-  // Plus: 60 am Tag, es geht wieder
+  assert.equal(billing.budgetStatus(lena()).weekSpent, before);
+  // Plus: größeres Budget, es geht wieder
   billing.giftPlan(lena().id, 'plus', 30);
   assert.equal((await handleChat(lena(), 'Eine weitere freie Frage ohne Schlagwort', 'fr19')).messages.at(-1)!.text, 'Antwort von Haiku');
+  // Kund:innen sehen nur Prozent
+  const usage = billing.usageOverview(lena());
+  assert.deepEqual(Object.keys(usage).sort(), ['dailyLimitOn', 'dayLimited', 'dayPercent', 'proHomeworkOnly', 'resetsAt', 'weekLimited', 'weekPercent']);
 });
 
-test('leere Profi-Aufgaben: Haiku macht weiter und Stella sagt das in einem Satz; Free nur für Hausübungen', async () => {
-  const max = mk('Tom');
-  billing.giftPlan(max().id, 'plus', null);
-  billing.consumeQuota(max(), 'pro_task', billing.planOf(max()).limits.proTasksPerMonth);
-  assert.deepEqual(resolveTier(max(), 'heavy'), { tier: 'light', downgraded: true, reason: 'limit' });
-  const n0 = claude.requests.length;
-  const r = await handleChat(max(), 'Bitte plane das ganz gründlich für mich durch', 'pro1');
-  assert.match(r.messages.at(-1)!.text, /Profi-Aufgaben für diesen Monat sind aufgebraucht/);
-  assert.deepEqual(claude.requests.slice(n0).map((q) => q.body.model), ['claude-haiku-5-5'], 'nur Haiku lief');
+test('Tagesbremse: höchstens ein Drittel der Woche an einem Tag', async () => {
+  const ben = mk('Ben');
+  billing.giftPlan(ben().id, 'plus', null);
+  spend(ben().id, budgetOf(ben()) * 0.34);
+  const s = billing.budgetStatus(ben());
+  assert.equal(s.dayLimited, true);
+  assert.equal(s.weekLimited, false);
+  const r = await handleChat(ben(), 'Eine freie Frage ohne Schlagwort', 'day1');
+  assert.match(r.messages.at(-1)!.text, /Für heute mache ich mit der KI Pause/);
+  assert.equal(s.dayPercent, 100);
+  // die Nutzerin kann das Tageslimit ausschalten – dann gilt nur die Woche
+  updateUserSettings(ben().id, { dailyLimit: false });
+  assert.equal(billing.budgetStatus(ben()).dayLimited, false);
+  assert.equal((await handleChat(ben(), 'Noch eine freie Frage ohne Schlagwort', 'day2')).messages.at(-1)!.text, 'Antwort von Haiku');
+  updateUserSettings(ben().id, { dailyLimit: true });
+  // gestern verbraucht zählt nicht für heute
+  db.prepare("UPDATE llm_cost SET day = '2020-01-01' WHERE user_id = ?").run(ben().id);
+  assert.equal(billing.budgetStatus(ben()).dayLimited, false);
+});
 
-  const free = mk('Eva');
-  assert.deepEqual(resolveTier(free(), 'heavy'), { tier: 'light', downgraded: true, reason: 'homework_only' });
-  assert.deepEqual(resolveTier(free(), 'heavy', { homework: true }), { tier: 'heavy', downgraded: false });
-  const n1 = claude.requests.length;
-  const r2 = await handleChat(free(), 'Bitte erkläre mir das ganz gründlich und genau', 'pro2');
-  assert.match(r2.messages.at(-1)!.text, /Free-Abo nur fürs Lösen von Hausübungen/);
-  assert.equal(claude.requests[n1]!.body.model, 'claude-haiku-5-5');
+test('Hinweis bei 75 % – einmal pro Woche', async () => {
+  billing.budgetSettings.dailyShare = 1; // ohne Tagesbremse, damit es auch an einem Montag klappt
+  const ida = mk('Ida');
+  billing.giftPlan(ida().id, 'plus', null);
+  spend(ida().id, budgetOf(ida()) * 0.8);
+  const r = await handleChat(ida(), 'Eine freie Frage ohne Schlagwort', 'w1');
+  assert.match(r.messages.at(-1)!.text, /75 % deines KI-Kontingents/);
+  const r2 = await handleChat(ida(), 'Noch eine freie Frage ohne Schlagwort', 'w2');
+  assert.ok(!/75 %/.test(r2.messages.at(-1)!.text), 'nur einmal pro Woche');
+  billing.budgetSettings.dailyShare = 1 / 3;
+});
+
+test('Gemini zählt im Budget zum Preis von Haiku (Überbrückung)', () => {
+  const gus = mk('Gus');
+  recordCost('gemini-3.8-flash', { input: 1000, output: 1000 }, gus().id);
+  // Haiku: 1000 × 0,1 + 1000 × 0,5 = 600 Mikro-Dollar (Gemini kostet in llm_cost 9 000)
+  assert.equal(billing.budgetStatus(gus()).weekSpent, 600);
 });
 
 test('Postfächer je Abo: Free 1, Plus 2', async () => {
@@ -290,12 +333,14 @@ test('Students-Konto: Checkout mit Students-Preis, Limits der Students-Pläne, �
   billing.setPlanOverrides({}, 'students');
   assert.equal(billing.planFor('plus', 'students').priceCents, 500);
 
-  // Kontingent für Lernkarten (Free: 2 pro Monat, Students)
+  // Lernkarten hängen am Wochenbudget der Students-Pläne (Plus ≈ 0,38 €/Woche); im normalen Stella gibt es sie nicht
+  assert.ok(Math.abs(weeklyBudgetMicroUsd(billing.planFor('plus', 'students')) - 410_000) < 3_000);
   const check = () => billing.quotaFor(sam(), 'flashcards');
-  assert.deepEqual([check().ok, check().limit], [true, 2]);
-  billing.consumeQuota(sam(), 'flashcards'); billing.consumeQuota(sam(), 'flashcards');
+  assert.deepEqual([check().ok, check().limit], [true, 100], 'Grenze in Prozent');
+  spend(sam().id, budgetOf(sam()));
   assert.deepEqual([check().ok, check().reason], [false, 'limit']);
-  assert.equal(billing.quotaFor(sam(), 'notes').limit, 1);
+  assert.equal(billing.quotaFor(sam(), 'notes').reason, 'limit');
+  assert.equal(billing.quotaFor(mk('Life')(), 'flashcards').reason, 'unavailable');
 
   // Dashboard: je Edition und Summe
   const ov = billing.billingOverview(30);

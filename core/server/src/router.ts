@@ -1,6 +1,6 @@
 // Kern-Spiegel – nicht hier ändern, Änderungen in Stella-Life-Assistent
 // Modell-Router nach Kosten: Haiku (light) erledigt fast alles, Sonnet (heavy) nur schwere Aufgaben und nur mit Kontingent.
-// Die Kontingente selbst kommen mit den Abos in Paket 5 (`checkQuota`/`consume` sind bis dahin ein Stub, der alles erlaubt).
+// Ob Sonnet drin ist, entscheidet das Wochenbudget (billing.ts, `quotaFor` mit PRO_RESERVE).
 
 import type { Tier } from './llm-types.ts';
 import type { User } from './db.ts';
@@ -8,7 +8,7 @@ import type { User } from './db.ts';
 export type { QuotaKind } from './billing.ts';
 import { consumeQuota, quotaFor, type QuotaKind } from './billing.ts';
 
-export interface QuotaResult { ok: boolean; reason?: 'limit' | 'homework_only'; used?: number; limit?: number }
+export interface QuotaResult { ok: boolean; reason?: 'limit' | 'day' | 'homework_only' | 'unavailable'; used?: number; limit?: number }
 
 /** Kontingent prüfen (Abo-Limits aus billing.ts). `homework`: die Profi-Aufgabe ist das Lösen einer Hausübung. */
 export function checkQuota(user: User, kind: QuotaKind, opts: { homework?: boolean } = {}): QuotaResult {
@@ -53,7 +53,7 @@ export function pickTier(_user: User, input: TierInput): Tier {
  * Gewünschte Stufe mit Kontingent abgleichen. Ist die Profi-Aufgabe nicht mehr drin, macht Haiku weiter
  * (`downgraded`: Stella sagt das in einem Satz). Verbraucht wird erst, wenn Sonnet wirklich lief (`consume`).
  */
-export function resolveTier(user: User, wanted: Tier, opts: { homework?: boolean } = {}): { tier: Tier; downgraded: boolean; reason?: 'limit' | 'homework_only' } {
+export function resolveTier(user: User, wanted: Tier, opts: { homework?: boolean } = {}): { tier: Tier; downgraded: boolean; reason?: QuotaResult['reason'] } {
   if (wanted === 'light') return { tier: 'light', downgraded: false };
   const q = checkQuota(user, 'pro_task', opts);
   return q.ok ? { tier: 'heavy', downgraded: false } : { tier: 'light', downgraded: true, reason: q.reason };

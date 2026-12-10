@@ -1,17 +1,18 @@
 // Kern-Spiegel – nicht hier ändern, Änderungen in Stella-Life-Assistent
 // Abos, Limits und Bezahlung (Stripe). Keine Gamification: nur Grenzen und Funktionen.
 //
-//   Limits    KI-Nachrichten pro Tag (Haiku) und Profi-Aufgaben pro Monat (Sonnet) je Abo – Zähler in der Zeitzone der Nutzerin.
-//             Leere Profi-Aufgaben → Haiku macht weiter; leeres Tageslimit → freundlicher Hinweis, Kurznotizen gehen weiter.
+//   Budget    KI-Budget pro Woche in echten Kosten (llm_cost), Zurücksetzen Montag 00:00; Tagesbremse 1/3 der Woche.
+//             Kund:innen sehen nur Prozent. Leer → Sparmodus: Kurznotizen, Planer und Erinnerungen ohne KI gehen weiter.
+//             Profi-Aufgaben (Sonnet) nur mit genug Rest (PRO_RESERVE), sonst macht Haiku weiter.
 //   Bezahlen  Stripe Checkout (Abo, EUR, Stripe Tax), Kundenportal, Webhook mit Signatur und Idempotenz (Ereignis-Id).
 //   Geschenke Der Owner kann Abos schenken (provider 'gift', mit Ablaufdatum). Bestehende Konten haben per Migration Max ohne Ablauf.
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { EDITIONS, effectivePlan, isPlanId, PLAN_IDS, todayIn, yearlyPriceCents, type Edition, type Plan, type PlanId, type PlanLimits, type PlanOverrides } from '@stella/shared';
+import { addDays, DAILY_SHARE, EDITIONS, effectivePlan, isPlanId, PLAN_IDS, todayIn, usageComparison, weekdayOf, weeklyBudgetMicroUsd, yearlyPriceCents, zonedToUtc, type Edition, type Plan, type PlanId, type PlanLimits, type PlanOverrides } from '@stella/shared';
 import { editionOfUser } from './editions/registry.ts';
 import { config } from './config.ts';
-import { costPerUser } from './costs.ts';
+import { costMicroUsd, costPerUser } from './costs.ts';
 import { db, getUser, notifyOnce, now, type User } from './db.ts';
 import { getSecret, HttpError, setSecret } from './auth.ts';
 import { stripeKey, SYSTEM_SCOPE } from './keys.ts';
@@ -69,7 +70,7 @@ export function planOverrides(edition: Edition = 'life'): PlanOverrides {
   return storedOverrides()[edition] ?? {};
 }
 
-const LIMIT_KEYS: (keyof PlanLimits)[] = ['aiMessagesPerDay', 'proTasksPerMonth', 'proTasksHomeworkOnly', 'mailboxes', 'newsCount', 'newsFavorites', 'screenTime', 'webTasks', 'priority', 'flashcardsPerMonth', 'notesPerMonth'];
+const LIMIT_KEYS: (keyof PlanLimits)[] = ['weeklyBudgetMicroUsd', 'proTasksHomeworkOnly', 'mailboxes', 'newsCount', 'newsFavorites', 'screenTime', 'webTasks', 'priority', 'flashcardsPerMonth', 'notesPerMonth'];
 
 /** Überschreibungen prüfen und speichern (nur bekannte Abos und Felder, sinnvolle Werte) */
 export function setPlanOverrides(raw: unknown, edition: Edition = 'life'): PlanOverrides {
@@ -82,7 +83,7 @@ export function setPlanOverrides(raw: unknown, edition: Edition = 'life'): PlanO
       if (k === 'priceCents') { if (Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 100_000) clean[k] = v; continue; }
       if (!(LIMIT_KEYS as string[]).includes(k)) continue;
       if (typeof v === 'boolean') clean[k] = v;
-      else if (Number.isInteger(v) && (v as number) >= 0 && (v as number) <= 100_000) clean[k] = v;
+      else if (Number.isInteger(v) && (v as number) >= 0 && (v as number) <= (k === 'weeklyBudgetMicroUsd' ? 1_000_000_000 : 100_000)) clean[k] = v;
     }
     if (Object.keys(clean).length) out[id] = clean as PlanOverrides[PlanId];
   }
@@ -110,27 +111,135 @@ export function consumeQuota(user: Pick<User, 'id' | 'timeZone'>, kind: QuotaKin
     ON CONFLICT(user_id, period, kind) DO UPDATE SET count = count + excluded.count`).run(user.id, period(user, kind), kind, n);
 }
 
-export interface QuotaCheck { ok: boolean; used: number; limit: number; plan: PlanId; reason?: 'limit' | 'homework_only' }
+// ---------- Nutzungsbudget ----------
 
-/** Darf diese Nutzerin noch? `homework`: die Profi-Aufgabe ist das Lösen einer Hausübung (im Free-Abo erlaubt). */
+/** Stellschrauben des Budgets (Tests und später der Owner): Tagesbremse als Anteil der Woche (1 = keine Bremse) */
+export const budgetSettings = { dailyShare: Number(process.env.STELLA_BUDGET_DAILY_SHARE) || DAILY_SHARE };
+
+/** Profi-Aufgabe (Sonnet) nur, wenn noch mindestens dieser Teil des Wochenbudgets übrig ist */
+export const PRO_RESERVE = 0.1;
+/** Während der Gemini-Überbrückung zählt Gemini zum Gegenwert von Haiku, sonst wäre das Budget sofort leer */
+const BUDGET_GEMINI_AS = process.env.STELLA_BUDGET_GEMINI_AS ?? 'claude-haiku-5-5';
+
+const tzOf = (user: Pick<User, 'timeZone'>) => user.timeZone || config.defaultTimeZone;
+
+/** Montag der laufenden Woche in der Zeitzone der Nutzerin */
+export function weekStartOf(user: Pick<User, 'timeZone'>, at = new Date()): string {
+  const today = todayIn(tzOf(user), at);
+  return addDays(today, -((weekdayOf(today) + 6) % 7));
+}
+
+type CostRow = { day: string; model: string; cost: number; input: number; output: number; cr: number; cw: number };
+
+/**
+ * Verbrauch fürs Budget in Mikro-Dollar seit `fromDay` (Tage von llm_cost sind UTC – für Europa höchstens 2 Stunden Versatz,
+ * zugunsten der Nutzerin). Gemini zählt mit den Tokens zum Preis von BUDGET_GEMINI_AS.
+ */
+export function budgetSpent(userId: string, fromDay: string): number {
+  const rows = db.prepare(`SELECT day, model, cost_micro_usd AS cost, input_tokens AS input, output_tokens AS output,
+    cache_read_tokens AS cr, cache_write_tokens AS cw FROM llm_cost WHERE user_id = ? AND day >= ?`).all(userId, fromDay) as CostRow[];
+  return rows.reduce((sum, r) => sum + (r.model.startsWith('gemini') && BUDGET_GEMINI_AS
+    ? costMicroUsd(BUDGET_GEMINI_AS, { input: r.input, output: r.output, cacheRead: r.cr, cacheWrite: r.cw })
+    : r.cost), 0);
+}
+
+/** Wer das Budget abfragt: Zeitzone für die Woche, Einstellungen für das Tageslimit (fehlt = an) */
+type BudgetUser = Pick<User, 'id' | 'timeZone'> & { settings?: Pick<User['settings'], 'dailyLimit'> };
+
+export interface BudgetStatus {
+  /** Wochenbudget in Mikro-Dollar (nur für Owner/Tests – Kund:innen sehen nie Beträge) */
+  budget: number;
+  weekSpent: number;
+  daySpent: number;
+  /** 0–100, ganze Zahl */
+  weekPercent: number;
+  /** Anteil vom Tageslimit (1/3 der Woche), 0–100 */
+  dayPercent: number;
+  /** Tageslimit eingeschaltet (Einstellung der Nutzerin, Standard an) */
+  dailyLimitOn: boolean;
+  /** Tageslimit erreicht (Woche noch nicht leer) */
+  dayLimited: boolean;
+  /** Wochenbudget leer */
+  weekLimited: boolean;
+  /** Montag 00:00 in der Zeitzone der Nutzerin (ISO) */
+  resetsAt: string;
+}
+
+export function budgetStatus(user: BudgetUser, at = new Date()): BudgetStatus {
+  const plan = planOf(user);
+  const budget = weeklyBudgetMicroUsd(plan, config.pricing.eurPerUsd);
+  const start = weekStartOf(user, at);
+  const weekSpent = budgetSpent(user.id, start);
+  // Kosten stehen mit UTC-Tag in llm_cost: der frühere aus lokalem und UTC-Tag, damit nach Mitternacht nichts verloren geht
+  const localDay = todayIn(tzOf(user), at);
+  const utcDay = at.toISOString().slice(0, 10);
+  const daySpent = budgetSpent(user.id, localDay < utcDay ? localDay : utcDay);
+  const weekLimited = weekSpent >= budget;
+  const dayCap = budget * Math.min(1, budgetSettings.dailyShare);
+  const dailyLimitOn = user.settings?.dailyLimit !== false;
+  return {
+    budget, weekSpent, daySpent,
+    weekPercent: Math.min(100, Math.round((weekSpent / Math.max(budget, 1)) * 100)),
+    dayPercent: Math.min(100, Math.round((daySpent / Math.max(dayCap, 1)) * 100)),
+    dailyLimitOn,
+    dayLimited: !weekLimited && dailyLimitOn && budgetSettings.dailyShare < 1 && daySpent >= dayCap,
+    weekLimited,
+    resetsAt: zonedToUtc(addDays(start, 7), '00:00', tzOf(user)).toISOString(),
+  };
+}
+
+export interface QuotaCheck {
+  ok: boolean;
+  /** Prozent der Woche (0–100) */
+  used: number;
+  /** immer 100 (Prozent) */
+  limit: number;
+  plan: PlanId;
+  /** limit = Woche leer · day = Tagesbremse · homework_only = Free: Profi nur für Hausübungen · unavailable = nicht im Abo */
+  reason?: 'limit' | 'day' | 'homework_only' | 'unavailable';
+}
+
+/**
+ * Darf diese Nutzerin noch? Alles hängt am Wochenbudget; `kind` unterscheidet nur:
+ * pro_task braucht PRO_RESERVE Rest (Free: nur Hausübungen), flashcards/notes müssen im Abo enthalten sein.
+ */
 export function quotaFor(user: User, kind: QuotaKind, opts: { homework?: boolean } = {}): QuotaCheck {
   const planId = currentPlanId(user);
   const limits = planFor(planId, user.edition).limits;
-  const used = usedCount(user, kind);
-  const limit = kind === 'ai_message' ? limits.aiMessagesPerDay : kind === 'pro_task' ? limits.proTasksPerMonth : kind === 'flashcards' ? limits.flashcardsPerMonth : limits.notesPerMonth;
-  if (kind === 'pro_task' && limits.proTasksHomeworkOnly && !opts.homework) return { ok: false, used, limit, plan: planId, reason: 'homework_only' };
-  return used < limit ? { ok: true, used, limit, plan: planId } : { ok: false, used, limit, plan: planId, reason: 'limit' };
+  const b = budgetStatus(user);
+  const base = { used: b.weekPercent, limit: 100, plan: planId };
+  if ((kind === 'flashcards' && !limits.flashcardsPerMonth) || (kind === 'notes' && !limits.notesPerMonth)) return { ok: false, ...base, reason: 'unavailable' };
+  if (kind === 'pro_task' && limits.proTasksHomeworkOnly && !opts.homework) return { ok: false, ...base, reason: 'homework_only' };
+  if (b.weekLimited) return { ok: false, ...base, reason: 'limit' };
+  if (b.dayLimited) return { ok: false, ...base, reason: 'day' };
+  if (kind === 'pro_task' && b.budget - b.weekSpent < b.budget * PRO_RESERVE) return { ok: false, ...base, reason: 'limit' };
+  return { ok: true, ...base };
+}
+
+/** Hinweis bei 75 % und 90 % – je Schwelle einmal pro Woche. Gibt die erreichte Schwelle zurück (oder null). */
+export function budgetWarningDue(user: BudgetUser): 75 | 90 | null {
+  const b = budgetStatus(user);
+  if (b.weekLimited) return null;
+  const level = b.weekPercent >= 90 ? 90 : b.weekPercent >= 75 ? 75 : null;
+  if (!level) return null;
+  const week = weekStartOf(user);
+  // 90 % zuerst merken, damit danach nicht noch die 75-%-Meldung kommt
+  if (level === 90) { const fresh = notifyOnce(user.id, `budget-90:${week}`); notifyOnce(user.id, `budget-75:${week}`); return fresh ? 90 : null; }
+  return notifyOnce(user.id, `budget-75:${week}`) ? 75 : null;
 }
 
 export type PlanFlag = 'screenTime' | 'webTasks' | 'newsFavorites' | 'priority';
 export const planAllows = (user: Pick<User, 'id'>, flag: PlanFlag): boolean => !!planOf(user).limits[flag];
 export const maxMailboxes = (user: Pick<User, 'id'>): number => planOf(user).limits.mailboxes;
 
+/** Für Kund:innen: nur Prozent, Zurücksetzen und Tagesbremse – nie Beträge oder Nachrichten-Zahlen */
 export function usageOverview(user: User) {
   const plan = planOf(user);
+  const b = budgetStatus(user);
   return {
-    aiToday: usedCount(user, 'ai_message'), aiLimit: plan.limits.aiMessagesPerDay,
-    proMonth: usedCount(user, 'pro_task'), proLimit: plan.limits.proTasksPerMonth, proHomeworkOnly: plan.limits.proTasksHomeworkOnly,
+    weekPercent: b.weekPercent, resetsAt: b.resetsAt, weekLimited: b.weekLimited,
+    dayPercent: b.dayPercent, dayLimited: b.dayLimited, dailyLimitOn: b.dailyLimitOn,
+    proHomeworkOnly: plan.limits.proTasksHomeworkOnly,
   };
 }
 
@@ -361,6 +470,8 @@ export function billingStatus(user: User) {
     plan: planId, subscription: sub && { status: sub.status, provider: sub.provider, currentPeriodEnd: sub.currentPeriodEnd, cancelAt: sub.cancelAt },
     usage: usageOverview(user),
     plans: PLAN_IDS.map((id) => effectivePlan(id, ov, user.edition)),
+    /** „ca. N× so viel Nutzung wie …“ je Abo (Free: null) */
+    compare: usageComparison(PLAN_IDS.map((id) => effectivePlan(id, ov, user.edition)), config.pricing.eurPerUsd),
     canCheckout: !!stripeKey() && sub?.provider !== 'gift',
     canManage: !!sub?.customer,
   };

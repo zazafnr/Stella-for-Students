@@ -123,9 +123,9 @@ export async function generateDeck(user: User, opts: { title: string; subject?: 
   if (source.length < 20) throw new HttpError(400, 'Dafür brauche ich etwas mehr Text.');
   const max = Math.max(1, Math.min(MAX_PER_CALL, Math.round(opts.count ?? 20)));
   const gen = quotaFor(user, 'flashcards');
-  if (!gen.ok) throw new HttpError(403, tr(user, 'students.cards.limit', { limit: gen.limit }), { code: 'quota', plan: gen.plan });
+  if (!gen.ok) throw new HttpError(403, tr(user, 'students.cards.limit'), { code: 'quota', plan: gen.plan });
   const msg = quotaFor(user, 'ai_message');
-  if (!msg.ok) throw new HttpError(403, tr(user, 'students.cards.limit', { limit: msg.limit }), { code: 'quota', plan: msg.plan });
+  if (!msg.ok) throw new HttpError(403, tr(user, 'students.cards.limit'), { code: 'quota', plan: msg.plan });
 
   let reply: string;
   try {

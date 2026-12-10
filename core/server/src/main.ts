@@ -296,6 +296,7 @@ app.register(async (api) => {
       patch.homeworkAutopilot = b.homeworkAutopilot;
       permissions.homework = b.homeworkAutopilot ? 'auto' : 'never';
     }
+    if (typeof b.dailyLimit === 'boolean') patch.dailyLimit = b.dailyLimit;
     if (typeof b.mailAutoTrash === 'boolean') {
       patch.mailAutoTrash = b.mailAutoTrash;
       permissions.mail_sort = b.mailAutoTrash ? 'auto' : 'never';

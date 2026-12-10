@@ -4,10 +4,11 @@ import SwiftUI
  Abgeschlossen wird im Web (stella.evolsior.com); die App zeigt Abo und Verbrauch. */
 struct PlanSettingsView: View {
     struct Sub: Codable { var status: String; var provider: String; var currentPeriodEnd: String?; var cancelAt: String? }
-    struct Usage: Codable { var aiToday: Int; var aiLimit: Int; var proMonth: Int; var proLimit: Int; var proHomeworkOnly: Bool }
+    /** Nur Prozent der Woche – nie Beträge oder Nachrichten-Zahlen */
+    struct Usage: Codable { var weekPercent: Int; var resetsAt: String; var dayPercent: Int; var dayLimited: Bool; var dailyLimitOn: Bool; var proHomeworkOnly: Bool }
+    /** „ca. N× so viel wie …“ (Free: nil) */
+    struct Compare: Codable { var base: String; var factor: Int }
     struct Limits: Codable {
-        var aiMessagesPerDay: Int
-        var proTasksPerMonth: Int
         var proTasksHomeworkOnly: Bool
         var mailboxes: Int
         var newsCount: Int
@@ -22,6 +23,7 @@ struct PlanSettingsView: View {
         var subscription: Sub?
         var usage: Usage
         var plans: [PlanInfo]
+        var compare: [String: Compare?]
     }
 
     @State private var data: Status?
@@ -40,7 +42,7 @@ struct PlanSettingsView: View {
                         Text(L("plan.yearly")).tag(true)
                     }
                     .pickerStyle(.segmented)
-                    ForEach(d.plans) { p in planCard(p, current: p.id == d.plan) }
+                    ForEach(d.plans) { p in planCard(p, current: p.id == d.plan, compare: d.compare[p.id] ?? nil) }
                     Text(L("plan.iosNote"))
                         .font(.system(size: 13))
                         .foregroundStyle(Theme.muted)
@@ -58,6 +60,15 @@ struct PlanSettingsView: View {
         .task {
             do { data = try await API.shared.get("/api/billing/status", as: Status.self) } catch { failed = true }
         }
+    }
+
+    /** Tageslimit ein/aus (Einstellung der Nutzerin), danach den Stand neu laden */
+    private func setDailyLimit(_ on: Bool) async {
+        struct Body: Encodable { var dailyLimit: Bool }
+        do {
+            _ = try await API.shared.send("PATCH", "/api/settings", body: Body(dailyLimit: on), as: Me.self)
+            data = try await API.shared.get("/api/billing/status", as: Status.self)
+        } catch { failed = data == nil }
     }
 
     private func name(_ id: String) -> String {
@@ -89,8 +100,8 @@ struct PlanSettingsView: View {
         return f.string(from: d)
     }
 
-    private func bar(_ used: Int, _ limit: Int) -> some View {
-        let share = min(1.0, Double(used) / Double(max(limit, 1)))
+    private func bar(_ percent: Int) -> some View {
+        let share = min(1.0, Double(percent) / 100)
         return GeometryReader { g in
             ZStack(alignment: .leading) {
                 Capsule().fill(Theme.blueTint)
@@ -113,10 +124,25 @@ struct PlanSettingsView: View {
                         .font(.system(size: 14)).foregroundStyle(Theme.muted)
                 }
             }
-            Text(L("plan.usageAi", ["used": d.usage.aiToday, "limit": d.usage.aiLimit])).font(.system(size: 14)).padding(.top, 6)
-            bar(d.usage.aiToday, d.usage.aiLimit)
-            Text(L("plan.usagePro", ["used": d.usage.proMonth, "limit": d.usage.proLimit])).font(.system(size: 14)).padding(.top, 4)
-            bar(d.usage.proMonth, d.usage.proLimit)
+            Text(L("plan.usageWeek", ["percent": d.usage.weekPercent])).font(.system(size: 14)).padding(.top, 6)
+            bar(d.usage.weekPercent)
+            Text(L("plan.resetsOn", ["date": date(d.usage.resetsAt)]))
+                .font(.system(size: 13)).foregroundStyle(Theme.muted)
+            if d.usage.dailyLimitOn {
+                Text(L("plan.usageDay", ["percent": d.usage.dayPercent])).font(.system(size: 14)).padding(.top, 4)
+                bar(d.usage.dayPercent)
+                if d.usage.dayLimited {
+                    Text(L("plan.dayLimited")).font(.system(size: 13)).foregroundStyle(Theme.muted)
+                }
+            }
+            Toggle(L("plan.dailyLimit"), isOn: Binding(
+                get: { d.usage.dailyLimitOn },
+                set: { on in Task { await setDailyLimit(on) } }
+            ))
+            .font(.system(size: 14))
+            .tint(Theme.blue)
+            .padding(.top, 4)
+            Text(L("plan.dailyLimitHint")).font(.system(size: 13)).foregroundStyle(Theme.muted)
             Text(L("plan.usageNote")).font(.system(size: 13)).foregroundStyle(Theme.muted)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -124,11 +150,12 @@ struct PlanSettingsView: View {
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
     }
 
-    private func features(_ l: Limits) -> [String] {
+    private func features(_ p: PlanInfo, _ compare: Compare?) -> [String] {
+        let l = p.limits
         var out: [String] = []
-        out.append("\(L("plan.f.ai")): \(l.aiMessagesPerDay)")
-        let pro = l.proTasksHomeworkOnly ? L("plan.f.proHomework", ["count": l.proTasksPerMonth]) : "\(l.proTasksPerMonth)"
-        out.append("\(L("plan.f.pro")): \(pro)")
+        let usage = compare.map { L("plan.f.usageFactor", ["factor": $0.factor, "base": name($0.base)]) } ?? L("plan.f.usageBase")
+        out.append("\(L("plan.f.usage")): \(usage)")
+        out.append("\(L("plan.f.pro")): \(l.proTasksHomeworkOnly ? L("plan.f.proHomeworkOnly") : "✓")")
         let boxes = l.mailboxes >= Self.unlimited ? L("plan.f.unlimited") : "\(l.mailboxes)"
         out.append("\(L("plan.f.mailboxes")): \(boxes)")
         let news = l.newsFavorites ? L("plan.f.newsFavorites", ["count": l.newsCount]) : "\(l.newsCount)"
@@ -139,7 +166,7 @@ struct PlanSettingsView: View {
         return out
     }
 
-    private func planCard(_ p: PlanInfo, current: Bool) -> some View {
+    private func planCard(_ p: PlanInfo, current: Bool, compare: Compare?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Text(name(p.id)).font(.system(size: 18, weight: .bold)).foregroundStyle(Theme.text)
@@ -155,7 +182,7 @@ struct PlanSettingsView: View {
                 }
             }
             if current { Text(price(p)).font(.system(size: 14)).foregroundStyle(Theme.muted) }
-            ForEach(features(p.limits), id: \.self) { f in
+            ForEach(features(p, compare), id: \.self) { f in
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(Theme.blue).padding(.top, 4)
                     Text(f).font(.system(size: 14)).foregroundStyle(Theme.text)
