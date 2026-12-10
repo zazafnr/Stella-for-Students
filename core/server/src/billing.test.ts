@@ -86,8 +86,8 @@ test('Abos und Budgets: Free, Plus, Pro, Max – der Owner hat Max, Overrides ge
   }
   assert.equal(PLANS.max.limits.mailboxes, 999);
   assert.deepEqual([PLANS.free, PLANS.plus, PLANS.pro, PLANS.max].map((p) => p.priceCents), [0, 800, 1500, 3500]);
-  // Vergleich ohne Zahlen: Plus gegen Free, Pro und Max gegen Plus
-  assert.deepEqual(usageComparison(Object.values(PLANS)), { free: null, plus: { base: 'free', factor: 10 }, pro: { base: 'plus', factor: 2 }, max: { base: 'plus', factor: 4 } });
+  // Vergleich ohne Zahlen: Pro und Max gegen Plus (aufgerundet: Max ≈ 4,4 → 5×), Plus ohne Faktor
+  assert.deepEqual(usageComparison(Object.values(PLANS)), { free: null, plus: null, pro: { base: 'plus', factor: 2 }, max: { base: 'plus', factor: 5 } });
   // hasFeature je Abo: Bildschirmzeit erst ab Plus
   assert.equal(billing.planAllows(mia(), 'screenTime'), false);
   billing.giftPlan(mia().id, 'plus', null);

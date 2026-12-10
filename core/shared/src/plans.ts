@@ -105,12 +105,12 @@ export function weeklyBudgetMicroUsd(plan: Plan, eurPerUsd = 0.92): number {
   return Math.round(((cents / 100) / eurPerUsd) * 1e6);
 }
 
-/** Vergleichsstufe für „ca. N× so viel Nutzung wie …“ (wie bei Anthropic): Plus misst sich an Free, Pro und Max an Plus */
-export const COMPARE_BASE: Record<PlanId, PlanId | null> = { free: null, plus: 'free', pro: 'plus', max: 'plus' };
+/** Vergleichsstufe für „ca. N× so viel Nutzung wie …“ (wie bei Anthropic): Pro und Max messen sich an Plus; Plus zeigt nur seine Funktionen */
+export const COMPARE_BASE: Record<PlanId, PlanId | null> = { free: null, plus: null, pro: 'plus', max: 'plus' };
 
-/** Wie viel mehr Nutzung als die Vergleichsstufe (ganze Zahl, mindestens 1). Ohne genaue Zahlen – die sehen Kund:innen nie. */
-export function usageFactor(plan: Plan, base: Plan, eurPerUsd = 0.92): number {
-  return Math.max(1, Math.round(weeklyBudgetMicroUsd(plan, eurPerUsd) / Math.max(1, weeklyBudgetMicroUsd(base, eurPerUsd))));
+/** Wie viel mehr Nutzung als die Vergleichsstufe (ganze Zahl, mindestens 1; `roundUp` für den Abo-Vergleich: Stella Max ≈ 4,4 → 5×). Ohne genaue Zahlen – die sehen Kund:innen nie. */
+export function usageFactor(plan: Plan, base: Plan, eurPerUsd = 0.92, roundUp = false): number {
+  return Math.max(1, (roundUp ? Math.ceil : Math.round)(weeklyBudgetMicroUsd(plan, eurPerUsd) / Math.max(1, weeklyBudgetMicroUsd(base, eurPerUsd)) - (roundUp ? 0.05 : 0)));
 }
 
 /** Für den Abo-Vergleich: je Abo die Vergleichsstufe und der Faktor (Free: null) */
@@ -119,7 +119,7 @@ export function usageComparison(plans: Plan[], eurPerUsd = 0.92): Record<string,
   for (const p of plans) {
     const baseId = COMPARE_BASE[p.id];
     const base = baseId && plans.find((x) => x.id === baseId);
-    out[p.id] = base ? { base: base.id, factor: usageFactor(p, base, eurPerUsd) } : null;
+    out[p.id] = base ? { base: base.id, factor: usageFactor(p, base, eurPerUsd, true) } : null;
   }
   return out;
 }

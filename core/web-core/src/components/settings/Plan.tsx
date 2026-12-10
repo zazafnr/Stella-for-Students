@@ -41,7 +41,9 @@ export function PlanSheet() {
   const feature = (p: Plan) => {
     const l = p.limits;
     return [
-      `${t('plan.f.usage')}: ${data.compare[p.id] ? t('plan.f.usageFactor', { factor: data.compare[p.id]!.factor, base: planName(data.compare[p.id]!.base) }) : t('plan.f.usageBase')}`,
+      // Nutzung: Free = Grundkontingent, Pro/Max = „ca. N× so viel wie Plus“, Plus ohne Zeile
+      ...(data.compare[p.id] ? [`${t('plan.f.usage')}: ${t('plan.f.usageFactor', { factor: data.compare[p.id]!.factor, base: planName(data.compare[p.id]!.base) })}`]
+        : p.id === 'free' ? [`${t('plan.f.usage')}: ${t('plan.f.usageBase')}`] : []),
       `${t('plan.f.pro')}: ${l.proTasksHomeworkOnly ? t('plan.f.proHomeworkOnly') : '✓'}`,
       `${t('plan.f.mailboxes')}: ${l.mailboxes >= UNLIMITED ? t('plan.f.unlimited') : l.mailboxes}`,
       `${t('plan.f.news')}: ${l.newsFavorites ? t('plan.f.newsFavorites', { count: l.newsCount }) : l.newsCount}`,

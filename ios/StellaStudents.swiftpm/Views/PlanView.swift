@@ -153,8 +153,12 @@ struct PlanSettingsView: View {
     private func features(_ p: PlanInfo, _ compare: Compare?) -> [String] {
         let l = p.limits
         var out: [String] = []
-        let usage = compare.map { L("plan.f.usageFactor", ["factor": $0.factor, "base": name($0.base)]) } ?? L("plan.f.usageBase")
-        out.append("\(L("plan.f.usage")): \(usage)")
+        // Nutzung: Free = Grundkontingent, Pro/Max = „ca. N× so viel wie Plus“, Plus ohne Zeile
+        if let c = compare {
+            out.append("\(L("plan.f.usage")): \(L("plan.f.usageFactor", ["factor": c.factor, "base": name(c.base)]))")
+        } else if p.id == "free" {
+            out.append("\(L("plan.f.usage")): \(L("plan.f.usageBase"))")
+        }
         out.append("\(L("plan.f.pro")): \(l.proTasksHomeworkOnly ? L("plan.f.proHomeworkOnly") : "✓")")
         let boxes = l.mailboxes >= Self.unlimited ? L("plan.f.unlimited") : "\(l.mailboxes)"
         out.append("\(L("plan.f.mailboxes")): \(boxes)")
