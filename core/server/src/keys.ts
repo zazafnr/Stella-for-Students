@@ -1,5 +1,5 @@
 // Kern-Spiegel – nicht hier ändern, Änderungen in Stella-Life-Assistent
-// Server-Schlüssel (Groq, OpenRouter, SMTP). Reihenfolge: zuerst die Umgebung (/etc/stella/stella.env),
+// Server-Schlüssel (Anthropic, Gemini, Groq, OpenRouter, SMTP). Reihenfolge: zuerst die Umgebung (/etc/stella/stella.env),
 // dann was der Owner in den Einstellungen unter „Server“ eingetragen hat – verschlüsselt im Bereich __system__.
 // Ein Schlüssel verlässt den Server nie: die Oberfläche bekommt nur „gesetzt / fehlt / zuletzt OK“.
 
@@ -10,7 +10,7 @@ import { deleteSecret, getSecret, HttpError, setSecret } from './auth.ts';
 import { now } from './db.ts';
 
 export const SYSTEM_SCOPE = '__system__';
-export const KEY_NAMES = ['anthropic', 'groq', 'openrouter', 'smtp', 'stripe', 'telegram'] as const;
+export const KEY_NAMES = ['anthropic', 'gemini', 'groq', 'openrouter', 'smtp', 'stripe', 'telegram'] as const;
 export type KeyName = (typeof KEY_NAMES)[number];
 export const isKeyName = (v: unknown): v is KeyName => KEY_NAMES.includes(v as KeyName);
 
@@ -21,10 +21,11 @@ export interface StripeKey { secretKey: string; webhookSecret: string }
 /** Telegram: Bot-Token von @BotFather, geheimes Webhook-Token (wir erzeugen es) und der Benutzername des Bots */
 export interface TelegramKey { token: string; secret: string; username?: string }
 
-type ApiKeyName = 'anthropic' | 'groq' | 'openrouter';
+type ApiKeyName = 'anthropic' | 'gemini' | 'groq' | 'openrouter';
 
 const ENV_KEY: Record<ApiKeyName, () => string> = {
   anthropic: () => config.anthropic.apiKey,
+  gemini: () => config.gemini.apiKey,
   groq: () => config.groq.apiKey,
   openrouter: () => config.openrouter.apiKey,
 };
@@ -155,11 +156,18 @@ export async function testKey(name: KeyName): Promise<{ ok: boolean; message: st
         ? { ok: true, message: `Der Schlüssel funktioniert (${k.secretKey.startsWith('sk_live') || k.secretKey.startsWith('rk_live') ? 'Live' : 'Test'}-Modus)${k.webhookSecret ? '' : ' – das Webhook-Geheimnis fehlt noch.'}` }
         : { ok: false, message: res.status === 401 ? 'Stripe lehnt den Schlüssel ab.' : `Stripe antwortet mit Fehler ${res.status}.` };
     } else {
-      const key = serverKey(name as 'anthropic' | 'groq' | 'openrouter');
+      const key = serverKey(name as ApiKeyName);
       if (!key) return { ok: false, message: 'Dafür ist noch kein Schlüssel eingetragen.' };
       const res = name === 'anthropic'
         ? await fetch(`${config.anthropic.baseUrl || 'https://api.anthropic.com'}/v1/models?limit=1`, {
           signal: AbortSignal.timeout(15_000), headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01' },
+        })
+        : name === 'gemini'
+        // eine echte Mini-Anfrage: die Modell-Liste klappt auch, wenn das Guthaben leer ist
+        ? await fetch(`${config.gemini.baseUrl}/chat/completions`, {
+          method: 'POST', signal: AbortSignal.timeout(20_000),
+          headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: config.gemini.models.light, messages: [{ role: 'user', content: 'Antworte nur mit: ok' }], reasoning_effort: 'low' }),
         })
         : name === 'groq'
         ? await fetch(`${config.groq.baseUrl}/chat/completions`, {
@@ -169,6 +177,7 @@ export async function testKey(name: KeyName): Promise<{ ok: boolean; message: st
         })
         : await fetch(`${config.openrouter.baseUrl}/key`, { signal: AbortSignal.timeout(15_000), headers: { Authorization: `Bearer ${key}` } });
       result = res.ok ? { ok: true, message: 'Der Schlüssel funktioniert.' }
+        : res.status === 402 ? { ok: false, message: 'Der Schlüssel stimmt, aber das Guthaben beim Anbieter ist aufgebraucht.' }
         : { ok: false, message: res.status === 401 || res.status === 403 ? 'Der Anbieter lehnt den Schlüssel ab.' : `Der Anbieter antwortet mit Fehler ${res.status}.` };
     }
   } catch (err) {

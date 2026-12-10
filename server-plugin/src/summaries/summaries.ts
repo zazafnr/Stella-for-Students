@@ -41,9 +41,9 @@ export function startSummary(user: User, opts: { images: string[]; subject?: str
   const images = opts.images.slice(0, MAX_PAGES);
   if (!images.length) throw new HttpError(400, 'Dafür brauche ich mindestens ein Foto.');
   const pro = quotaFor(user, 'pro_task');
-  if (!pro.ok) throw new HttpError(403, tr(user, pro.reason === 'homework_only' ? 'students.notes.freeHint' : 'students.notes.limit', { limit: pro.limit }), { code: 'quota', plan: pro.plan });
+  if (!pro.ok) throw new HttpError(403, tr(user, pro.reason === 'homework_only' ? 'students.notes.freeHint' : 'students.notes.limit'), { code: 'quota', plan: pro.plan });
   const notes = quotaFor(user, 'notes');
-  if (!notes.ok) throw new HttpError(403, tr(user, 'students.notes.limit', { limit: notes.limit }), { code: 'quota', plan: notes.plan });
+  if (!notes.ok) throw new HttpError(403, tr(user, 'students.notes.limit'), { code: 'quota', plan: notes.plan });
 
   const ids = images.map((img) => {
     const m = /^data:image\/(png|jpeg|jpg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(img);

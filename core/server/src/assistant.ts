@@ -26,12 +26,13 @@ import { describeRecurrence, describeRecurrenceEn, nextOccurrence } from '@stell
 import { euro, spendingCard, spendingFacts, spendingPeriod, SPEND_RE } from './finance.ts';
 import { complete, LlmUnavailable, llmAvailable, type LlmMessage, type Tier, type ToolDef } from './llm.ts';
 import { ERRAND_RE, pickTier, resolveTier } from './router.ts';
-import { consumeQuota, nextPlan, paywallHintDue, planAllows, planFor, quotaFor } from './billing.ts';
+import { budgetWarningDue, consumeQuota, nextPlan, paywallHintDue, planAllows, planFor, quotaFor } from './billing.ts';
 import { findRestaurants } from './errands/restaurants.ts';
 import { bookingOptions } from './errands/booking.ts';
 import { errandPlace } from './errands/place.ts';
 import { shouldAskLocation } from './location.ts';
-import type { PlanId } from '@stella/shared';
+import { usageFactor, type PlanId } from '@stella/shared';
+import { config } from './config.ts';
 import { dayFor, tr, userLocale, userTerms } from './locale.ts';
 import { addItem, addParsedEntry, bookFor, changeItem, createStudyPlan } from './planner.ts';
 import { voiceOf } from './locale.ts';
@@ -959,14 +960,19 @@ async function runTool(t: Turn, name: string, args: Record<string, any>): Promis
   }
 }
 
-/** Tageslimit erreicht: freundlich im Ton der Nutzerin; Kurznotizen gehen weiter, der Upgrade-Hinweis höchstens einmal am Tag */
-function limitReachedText(t: Turn, limit: number, planId: PlanId): string {
+/**
+ * Budget leer (Woche) oder Tagesbremse: freundlich im Ton der Nutzerin, ohne Zahlen. Kurznotizen gehen weiter;
+ * der Upgrade-Hinweis höchstens einmal am Tag.
+ */
+function limitReachedText(t: Turn, reason: 'limit' | 'day', planId: PlanId): string {
   const tone = t.user.settings.tone ?? 'nett';
-  let text = tr(t.user, `paywall.limit.${tone}`, { limit });
+  let text = tr(t.user, `paywall.${reason === 'day' ? 'day' : 'limit'}.${tone}`);
+  if (reason === 'day') text += ` ${tr(t.user, 'paywall.dayOff')}`;
   const next = nextPlan(planId);
   if (next && paywallHintDue(t.user)) {
-    const p = planFor(next, t.user.edition);
-    text += `\n\n${tr(t.user, 'paywall.hint', { plan: next.charAt(0).toUpperCase() + next.slice(1), limit: p.limits.aiMessagesPerDay })}`;
+    // wie viel mehr als das jetzige Abo (ganze Zahl, mindestens 2)
+    const factor = Math.max(2, usageFactor(planFor(next, t.user.edition), planFor(planId, t.user.edition), config.pricing.eurPerUsd));
+    text += `\n\n${tr(t.user, 'paywall.hint', { plan: next.charAt(0).toUpperCase() + next.slice(1), factor })}`;
   }
   return text;
 }
@@ -979,7 +985,7 @@ async function runAgent(t: Turn, wanted?: Tier, escalated = false) {
   // Eine KI-Nachricht zählt einmal pro Nutzernachricht (die Wiederholung mit Sonnet zählt nicht extra)
   if (!escalated) {
     const q = quotaFor(t.user, 'ai_message');
-    if (!q.ok) { say(t, limitReachedText(t, q.limit, q.plan)); return; }
+    if (!q.ok) { say(t, limitReachedText(t, q.reason === 'day' ? 'day' : 'limit', q.plan)); return; }
     consumeQuota(t.user, 'ai_message');
   }
   const history = conversationMessages(t.user.id, t.conversationId, 16);
@@ -1002,7 +1008,9 @@ async function runAgent(t: Turn, wanted?: Tier, escalated = false) {
       const { message } = await complete(messages, tools, { tier, effort: 'medium', userId: t.user.id, heavy: tier === 'heavy', ...(errand && tier === 'heavy' && planAllows(t.user, 'webTasks') ? { serverTools: SERVER_TOOLS } : {}) });
       messages.push({ role: 'assistant', content: message.content ?? '', tool_calls: message.tool_calls, raw: message.raw });
       if (!message.tool_calls?.length) {
-        say(t, `${message.content?.trim() || '🤔'}${downgradeNote || escalateNote ? `\n\n_${downgradeNote || escalateNote}_` : ''}`);
+        const warn = budgetWarningDue(t.user);
+        const note = downgradeNote || escalateNote || (warn ? tr(t.user, `budget.warn${warn}`) : '');
+        say(t, `${message.content?.trim() || '🤔'}${note ? `\n\n_${note}_` : ''}`);
         return;
       }
       const wantsMore = message.tool_calls.find((c) => c.function.name === 'escalate');

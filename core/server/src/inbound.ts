@@ -11,6 +11,7 @@ import { createHash, randomInt, randomBytes, timingSafeEqual } from 'node:crypto
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { config } from './config.ts';
 import { handleChat } from './assistant.ts';
+import { privateScope } from './llm.ts';
 import { HttpError, getSecret, setSecret } from './auth.ts';
 import { db, getUser, newId, now, type User } from './db.ts';
 import { SYSTEM_SCOPE } from './keys.ts';
@@ -215,7 +216,8 @@ export async function processInbound(p: InboundPayload): Promise<{ outcome: Inbo
     const isReply = /^(re|aw|antwort):/i.test(subject);
     const text = body ? (!isReply && subject && body.length < 200 && !/^(hallo|hi|hey)\b/i.test(subject) ? `${subject}\n${body}` : body) : subject;
     if (!text) return finish('ignored_automated');
-    const res = await handleChat(user, text, `mail:${messageId}`.slice(0, 200), [], null, { detailed: isQuestion(text) });
+    // Mail-Inhalte sind vertraulich: keine KI-Anfrage dieses Zugs darf an Gratis-Modelle gehen
+    const res = await privateScope.run(true, () => handleChat(user, text, `mail:${messageId}`.slice(0, 200), [], null, { detailed: isQuestion(text) }));
     const answers = res.messages.filter((m) => m.role === 'assistant').map((m) => m.text.trim()).filter(Boolean);
     // Karten „Das habe ich getan“ und ein signierter Rückgängig-Link (7 Tage) für alles, was Stella eingetragen hat
     const actionIds = [...new Set(res.messages.map((m) => m.actionId).filter((x): x is string => !!x))];

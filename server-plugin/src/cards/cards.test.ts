@@ -25,7 +25,8 @@ const { pluginRoutes, pluginTools } = await import('../../../core/server/src/edi
 const { buildBriefing } = await import('../../../core/server/src/briefing.ts');
 const { buildLagebild } = await import('../../../core/server/src/context.ts');
 const { setPushForTests } = await import('../../../core/server/src/channels/deliver.ts');
-const { usedCount } = await import('../../../core/server/src/billing.ts');
+const { budgetStatus, usedCount } = await import('../../../core/server/src/billing.ts');
+const { recordCost } = await import('../../../core/server/src/costs.ts');
 const { addDays, timeIn, todayIn } = await import('@stella/shared');
 const Fastify = (await import('fastify')).default;
 import type { FastifyInstance } from 'fastify';
@@ -104,19 +105,23 @@ test('KI-Erzeugung: festes JSON, höchstens 40 Karten, gekürzt, ohne Doppelte; 
   assert.equal(usedCount(user(), 'flashcards'), usedBefore[0]! + 1);
 });
 
-test('Limit je Abo (Free: 2 Lernkarten-Erzeugungen im Monat) – danach klare Meldung mit Hinweis auf das Abo', async () => {
+test('Wochenbudget leer – danach klare Meldung ohne Zahlen, mit Hinweis auf das Abo', async () => {
   script = () => json(5);
   const text2 = 'Der Satz des Pythagoras gilt in rechtwinkligen Dreiecken: a² + b² = c². '.repeat(3);
   const second = await call('POST', '/api/students/decks/generate', { title: 'Mathe', text: text2 });
   assert.equal(second.statusCode, 200, second.body);
+  // das ganze Wochenbudget verbrauchen (Haiku-Ausgabe: 2 Tokens je Mikro-Dollar)
+  recordCost('claude-haiku-5-5', { input: 0, output: budgetStatus(user()).budget * 2 }, user().id);
   const third = await call('POST', '/api/students/decks/generate', { title: 'Mathe 2', text: text2 });
   assert.equal(third.statusCode, 403);
   assert.equal(third.json().code, 'quota');
-  assert.match(third.json().error, /\(2\)/);
+  assert.match(third.json().error, /KI-Kontingent/);
+  assert.ok(!/\d/.test(third.json().error), 'keine Zahlen');
 });
 
 test('Stoff einer Prüfung als Quelle; ohne Stoff eine freundliche Rückfrage', async () => {
   db.prepare("UPDATE usage_counters SET count = 0 WHERE user_id = ?").run(reg.user.id);
+  db.prepare('DELETE FROM llm_cost WHERE user_id = ?').run(reg.user.id);
   const exam = createItem(reg.user.id, { kind: 'exam', title: 'Bio Prüfung', subject: 'Biologie', due: addDays(today(), 10) });
   const none = await call('POST', '/api/students/decks/generate', { examId: exam.id });
   assert.equal(none.statusCode, 400);

@@ -8,8 +8,10 @@ import { Section, useAction } from './ui.tsx';
 interface Status {
   plan: PlanId;
   subscription: { status: string; provider: 'stripe' | 'gift'; currentPeriodEnd: string | null; cancelAt: string | null } | null;
-  usage: { aiToday: number; aiLimit: number; proMonth: number; proLimit: number; proHomeworkOnly: boolean };
+  usage: { weekPercent: number; resetsAt: string; weekLimited: boolean; dayPercent: number; dayLimited: boolean; dailyLimitOn: boolean; proHomeworkOnly: boolean };
   plans: Plan[];
+  /** „ca. N× so viel wie …“ je Abo (Free: null) – nie genaue Zahlen */
+  compare: Record<string, { base: PlanId; factor: number } | null>;
   canCheckout: boolean;
   canManage: boolean;
 }
@@ -28,7 +30,8 @@ export function PlanSheet() {
 
   const date = (iso: string) => new Date(iso).toLocaleDateString(locale, { day: 'numeric', month: 'long', year: 'numeric' });
   const money = (cents: number) => formatMoney(locale, cents / 100);
-  const bar = (used: number, limit: number) => <div className="progress"><div style={{ width: `${Math.min(100, (used / Math.max(limit, 1)) * 100)}%` }} /></div>;
+  const bar = (percent: number) => <div className="progress"><div style={{ width: `${Math.min(100, percent)}%` }} /></div>;
+  const planName = (id: PlanId) => (id === 'free' ? t('plan.free') : cap(id));
   const sub = data.subscription;
   const checkout = (plan: PlanId) => run(async () => {
     const r = await api<{ url: string }>('/api/billing/checkout', { method: 'POST', json: { plan, interval: yearly ? 'year' : 'month' } });
@@ -38,29 +41,41 @@ export function PlanSheet() {
   const feature = (p: Plan) => {
     const l = p.limits;
     return [
-      `${t('plan.f.ai')}: ${l.aiMessagesPerDay}`,
-      `${t('plan.f.pro')}: ${l.proTasksHomeworkOnly ? t('plan.f.proHomework', { count: l.proTasksPerMonth }) : l.proTasksPerMonth}`,
+      `${t('plan.f.usage')}: ${data.compare[p.id] ? t('plan.f.usageFactor', { factor: data.compare[p.id]!.factor, base: planName(data.compare[p.id]!.base) }) : t('plan.f.usageBase')}`,
+      `${t('plan.f.pro')}: ${l.proTasksHomeworkOnly ? t('plan.f.proHomeworkOnly') : '✓'}`,
       `${t('plan.f.mailboxes')}: ${l.mailboxes >= UNLIMITED ? t('plan.f.unlimited') : l.mailboxes}`,
       `${t('plan.f.news')}: ${l.newsFavorites ? t('plan.f.newsFavorites', { count: l.newsCount }) : l.newsCount}`,
       `${t('plan.f.screenTime')}: ${l.screenTime ? '✓' : '–'}`,
       `${t('plan.f.webTasks')}: ${l.webTasks ? '✓' : '–'}`,
       // Stella for Students: Lernkarten und Mitschriften (im normalen Stella 0 = nicht gezeigt)
-      ...(l.flashcardsPerMonth ? [`${t('plan.f.flashcards')}: ${l.flashcardsPerMonth}`] : []),
-      ...(l.notesPerMonth ? [`${t('plan.f.notes')}: ${l.notesPerMonth}`] : []),
+      ...(l.flashcardsPerMonth ? [`${t('plan.f.flashcards')}: ✓`] : []),
+      ...(l.notesPerMonth ? [`${t('plan.f.notes')}: ✓`] : []),
       ...(l.priority ? [t('plan.f.priority')] : []),
     ];
   };
 
   return (
     <>
-      <Section title={t('plan.current')}>
+      <Section title={`${t('plan.current')} · ${t('plan.usage')}`}>
         <p><strong>{data.plan === 'free' ? t('plan.free') : cap(data.plan)}</strong>
           {sub?.cancelAt && <span className="muted small"> · {t('plan.endsOn', { date: date(sub.cancelAt) })}</span>}</p>
         {sub?.provider === 'gift' && <p className="small muted">{sub.currentPeriodEnd ? t('plan.giftUntil', { date: date(sub.currentPeriodEnd) }) : t('plan.gift')}</p>}
-        <p className="small">{t('plan.usageAi', { used: data.usage.aiToday, limit: data.usage.aiLimit })}</p>
-        {bar(data.usage.aiToday, data.usage.aiLimit)}
-        <p className="small">{t('plan.usagePro', { used: data.usage.proMonth, limit: data.usage.proLimit })}</p>
-        {bar(data.usage.proMonth, data.usage.proLimit)}
+        <p className="small">{t('plan.usageWeek', { percent: data.usage.weekPercent })}</p>
+        {bar(data.usage.weekPercent)}
+        <p className="muted small">{t('plan.resetsOn', { date: new Date(data.usage.resetsAt).toLocaleDateString(locale, { weekday: 'long', day: 'numeric', month: 'long' }) })}</p>
+        {data.usage.dailyLimitOn && <>
+          <p className="small">{t('plan.usageDay', { percent: data.usage.dayPercent })}</p>
+          {bar(data.usage.dayPercent)}
+          {data.usage.dayLimited && <p className="muted small">{t('plan.dayLimited')}</p>}
+        </>}
+        <label className="check-row"><input type="checkbox" checked={data.usage.dailyLimitOn} onChange={(e) => {
+          const on = e.target.checked;
+          void run(async () => {
+            await api('/api/settings', { method: 'PATCH', json: { dailyLimit: on } });
+            setData(await api<Status>('/api/billing/status'));
+          }, '');
+        }} /> {t('plan.dailyLimit')}</label>
+        <p className="muted small">{t('plan.dailyLimitHint')}</p>
         <p className="muted small">{t('plan.usageNote')}</p>
         {data.canManage && <button type="button" className="btn secondary" disabled={busy} onClick={() => void portal()}>{t('plan.manage')}</button>}
       </Section>

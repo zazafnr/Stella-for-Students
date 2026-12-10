@@ -6,10 +6,11 @@
 // und probiert sie der Reihe nach. Ist eins überlastet (429) oder weg (404), geht's mit
 // dem nächsten weiter – zuletzt über OpenRouters eigenen Zufalls-Router "openrouter/free".
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { config } from './config.ts';
 import { db } from './db.ts';
 import { claudeAvailable, completeClaude, type Effort } from './claude.ts';
-import { costOverview } from './costs.ts';
+import { costOverview, recordCost } from './costs.ts';
 import { recordKeyResult, serverAiSettings, serverKey } from './keys.ts';
 import { flattenForOpenAi, LlmUnavailable, type LlmMessage, type ToolDef, type Tier } from './llm-types.ts';
 
@@ -41,8 +42,16 @@ const cooldownUntil = new Map<string, number>();
 
 /** Gibt es einen OpenRouter-Schlüssel (Umgebung oder in den Einstellungen)? */
 export const openrouterAvailable = () => !!serverKey('openrouter');
-/** Gibt es irgendeinen Anbieter für Chat-Aufgaben? (Claude oder OpenRouter) */
-export const llmAvailable = () => claudeAvailable() || openrouterAvailable();
+/** Gibt es einen Gemini-Schlüssel (Google AI Studio)? Bezahl-Anbieter wie Claude. */
+export const geminiAvailable = () => !!serverKey('gemini');
+/** Gibt es irgendeinen Anbieter für Chat-Aufgaben? (Claude, Gemini oder OpenRouter) */
+export const llmAvailable = () => claudeAvailable() || geminiAvailable() || openrouterAvailable();
+
+/**
+ * Alles, was in diesem Bereich läuft, gilt als vertraulich (z. B. die Antwort auf eine Mail an stella@):
+ * jede KI-Anfrage darin bekommt `private: true` und geht nie an Gratis-Modelle – auch Hilfsaufrufe tief im Chat.
+ */
+export const privateScope = new AsyncLocalStorage<boolean>();
 export const groqAvailable = () => !!serverKey('groq');
 
 export type GroqTask = 'classify' | 'title' | 'extract';
@@ -106,6 +115,7 @@ export async function modelStatus() {
     coolingDown: [...cooldownUntil].filter(([, t]) => t > Date.now()).map(([m]) => m),
     usedToday: usageToday(),
     dailyLimit: config.openrouter.dailyLimit,
+    gemini: { configured: geminiAvailable(), light: config.gemini.models.light, heavy: config.gemini.models.heavy },
     groq: { configured: groqAvailable(), models: config.groq.models, usedToday: usageTodayFor('groq') },
   };
 }
@@ -203,7 +213,55 @@ async function completeGroq(messages: LlmMessage[], tools: ToolDef[] | undefined
   return { message, model: `groq/${model}` };
 }
 
+// Gemini: Pause nach „Guthaben leer“ (402) bzw. Überlast (429), damit nicht jede Anfrage erst scheitert
+let geminiPauseUntil = 0;
+
+async function completeGemini(messages: LlmMessage[], tools: ToolDef[] | undefined, opts: CompleteOptions): Promise<CompletionResult> {
+  if (geminiPauseUntil > Date.now()) throw new Error('Gemini macht gerade Pause');
+  const tier = opts.tier ?? (opts.heavy ? 'heavy' : 'light');
+  const model = config.gemini.models[tier];
+  const res = await fetch(`${config.gemini.baseUrl}/chat/completions`, {
+    method: 'POST',
+    signal: AbortSignal.timeout(opts.timeoutMs ?? 60_000),
+    headers: { Authorization: `Bearer ${serverKey('gemini')}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      model,
+      // Werkzeug-Aufrufe kommen unverändert zurück (inkl. extra_content.google.thought_signature, das Gemini 3 verlangt)
+      messages: flattenForOpenAi(messages),
+      ...(tools?.length ? { tools, tool_choice: 'auto' } : {}),
+      ...(opts.json ? { response_format: { type: 'json_object' } } : {}),
+      // Denken zählt als Ausgabe: wenig für Alltag, mehr für schwere Aufgaben
+      reasoning_effort: tier === 'heavy' ? 'medium' : 'low',
+      ...(opts.maxTokens ? { max_tokens: opts.maxTokens + 1024 } : {}),
+    }),
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    if (res.status === 402) geminiPauseUntil = Date.now() + 10 * 60_000;
+    if (res.status === 429) geminiPauseUntil = Date.now() + Math.min(Number(res.headers.get('retry-after')) || 20, 120) * 1000;
+    if (res.status === 401 || res.status === 403 || res.status === 402) {
+      recordKeyResult('gemini', false, res.status === 402 ? 'Guthaben bei Google aufgebraucht' : 'Google lehnt den Schlüssel ab');
+    }
+    throw new Error(`${model}: ${res.status} ${body.slice(0, 160)}`);
+  }
+  const json = (await res.json()) as {
+    choices?: { message: CompletionResult['message'] }[];
+    usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number; prompt_tokens_details?: { cached_tokens?: number } };
+  };
+  const message = json.choices?.[0]?.message;
+  if (!message) throw new Error(`${model}: leere Antwort`);
+  recordKeyResult('gemini', true);
+  const u = json.usage ?? {};
+  const prompt = u.prompt_tokens ?? 0;
+  const cached = u.prompt_tokens_details?.cached_tokens ?? 0;
+  // Denk-Tokens stecken je nach Version nur in total_tokens – sie kosten wie Ausgabe
+  const output = Math.max(u.completion_tokens ?? 0, (u.total_tokens ?? 0) - prompt);
+  const costMicroUsd = recordCost(model, { input: Math.max(prompt - cached, 0), output, cacheRead: cached }, opts.userId);
+  return { message: { role: 'assistant', content: message.content ?? null, ...(message.tool_calls?.length ? { tool_calls: message.tool_calls } : {}) }, model: `gemini/${model}`, costMicroUsd };
+}
+
 export async function complete(messages: LlmMessage[], tools?: ToolDef[], opts: CompleteOptions = {}): Promise<CompletionResult> {
+  if (privateScope.getStore()) opts = { ...opts, private: true };
   const errors: string[] = [];
   if (opts.openrouterOnly) return completeOpenRouter(messages, tools, opts, errors);
   if (opts.provider === 'groq' && groqAvailable()) {
@@ -216,7 +274,11 @@ export async function complete(messages: LlmMessage[], tools?: ToolDef[], opts: 
     }
   }
 
+  // Bezahl-Anbieter der Reihe nach: Claude, dann Gemini (Überbrückung, solange das Google-Guthaben reicht)
+  let paidTried = false;
+  let lastErr: unknown;
   if (claudeAvailable()) {
+    paidTried = true;
     try {
       const r = await completeClaude(messages, tools, {
         tier: opts.tier ?? (opts.heavy ? 'heavy' : 'light'), effort: opts.effort, json: opts.json,
@@ -225,21 +287,33 @@ export async function complete(messages: LlmMessage[], tools?: ToolDef[], opts: 
       return { message: r.message, model: r.model, costMicroUsd: r.costMicroUsd };
     } catch (err) {
       errors.push(`claude: ${(err as Error).message}`);
-      // Mit Claude-Schlüssel ist OpenRouter nur der Notfall – und nur, wenn der Owner das erlaubt. Mail-Inhalte nie.
-      if (opts.private || !serverAiSettings().allowFreeFallback || !openrouterAvailable()) {
-        throw err instanceof LlmUnavailable ? err : new LlmUnavailable(errors.join('\n'));
-      }
+      lastErr = err;
+    }
+  }
+  if (geminiAvailable()) {
+    paidTried = true;
+    try {
+      return await completeGemini(messages, tools, opts);
+    } catch (err) {
+      errors.push(`gemini: ${(err as Error).message}`);
+      lastErr = err;
+    }
+  }
+  if (paidTried) {
+    // Mit Bezahl-Schlüssel ist OpenRouter nur der Notfall – und nur, wenn der Owner das erlaubt. Mail-Inhalte nie.
+    if (opts.private || !serverAiSettings().allowFreeFallback || !openrouterAvailable()) {
+      throw lastErr instanceof LlmUnavailable && errors.length === 1 ? lastErr : new LlmUnavailable(errors.join('\n'));
     }
   } else if (opts.private && !opts.vision) {
-    // ohne Claude: Mail-Inhalte dürfen nicht an die Gratis-Modelle
-    if (!errors.length) errors.push('Kein Claude-Schlüssel für vertrauliche Inhalte.');
+    // ohne Bezahl-Anbieter: Mail-Inhalte dürfen nicht an die Gratis-Modelle
+    if (!errors.length) errors.push('Kein Claude- oder Gemini-Schlüssel für vertrauliche Inhalte.');
     throw new LlmUnavailable(errors.join('\n'));
   }
   return completeOpenRouter(messages, tools, opts, errors);
 }
 
 async function completeOpenRouter(messages: LlmMessage[], tools: ToolDef[] | undefined, opts: CompleteOptions, errors: string[]): Promise<CompletionResult> {
-  if (!openrouterAvailable()) throw new LlmUnavailable('Kein KI-Schlüssel gesetzt (Anthropic oder OpenRouter).');
+  if (!openrouterAvailable()) throw new LlmUnavailable('Kein KI-Schlüssel gesetzt (Anthropic, Gemini oder OpenRouter).');
 
   let tries = 0;
   const chain = await modelChain(opts.vision ? 'vision' : 'tools', opts.heavy);

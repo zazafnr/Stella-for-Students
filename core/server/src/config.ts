@@ -75,6 +75,18 @@ export const config = {
     },
   },
   /**
+   * Gemini (Google AI Studio) über die OpenAI-kompatible Schnittstelle. Bezahl-Anbieter: darf auch Mail-Inhalte
+   * bekommen (keine Gratis-Stufe). Reihenfolge im Router: Claude → Gemini → Gratis-Modelle (OpenRouter).
+   */
+  gemini: {
+    apiKey: env.GEMINI_API_KEY ?? '',
+    baseUrl: env.GEMINI_BASE_URL ?? 'https://generativelanguage.googleapis.com/v1beta/openai',
+    models: {
+      light: env.STELLA_GEMINI_LIGHT ?? 'gemini-3.8-flash',
+      heavy: env.STELLA_GEMINI_HEAVY ?? 'gemini-3.8-flash',
+    },
+  },
+  /**
    * Claude (Anthropic): Haiku 5.5 für fast alles, Sonnet 5.5 nur für schwere Aufgaben (mit Kontingent).
    * Modellnamen und Preise stehen nur hier, damit man sie ohne Code-Änderung anpassen kann.
    */
@@ -99,6 +111,8 @@ export const config = {
     models: {
       'claude-haiku-5-5': { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125, longInput: 0.5, longOutput: 2.5, longThreshold: 100_000 },
       'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 2.5 },
+      // Listenpreis ab 01.2027 (bis Ende 2026 gilt ein Einführungspreis zur Hälfte) – lieber zu hoch als zu niedrig
+      'gemini-3.8-flash': { input: 1.5, output: 7.5, cacheRead: 0.15, cacheWrite: 1.5 },
     } as Record<string, { input: number; output: number; cacheRead?: number; cacheWrite?: number; longInput?: number; longOutput?: number; longThreshold?: number }>,
     /** US-Dollar je Websuche des Claude-Server-Werkzeugs */
     webSearch: 0.01,
