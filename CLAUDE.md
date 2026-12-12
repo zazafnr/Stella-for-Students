@@ -17,3 +17,9 @@ in der Cloud neben diesem Repo unter `../Stella-Brain`). Der SessionStart-Hook (
 - DB-Migrationen nur anhängen. Aktionen über `perform()`/`record()` (Rückgängig). Private Inhalte `private: true`.
 - Neue Texte in allen 8 Sprachen über die Kataloge. Keine Gamification. Doku und Commits auf Deutsch.
 - Prüfen: Kern `npm run typecheck && npm test`; Students `npm run sync:core -- --check && npx tsc -p server-plugin --noEmit && npx tsc -p web --noEmit && npm test`.
+
+## Subagents
+
+- Subagents (Agent-Tool) darfst du jederzeit ohne Nachfrage einsetzen, wenn es sinnvoll ist.
+- Standardmodell für Subagents: **Haiku** (`model: "haiku"`), damit es günstig bleibt.
+- Nur für extrem schwierige Aufgaben **Sonnet** (`model: "sonnet"`). Keine teureren Modelle (Opus/Fable) für Subagents.
